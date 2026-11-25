@@ -10,3 +10,5 @@
 - 第三方适配器发现：注解 `@IndustrialCompat(modId = ...)` + `FMLCommonSetupEvent` 里 `ModList.get().getAllScanData()` 扫描——签名待 [ADR-0002](../../project-memory/decisions/0002-package-naming.md) 定。
 
 开工前仍要读：`D:\modworkspace\project-memory\STATE.md`。
+
+> **2026-11-25 重置**：本工程已回到初始提交（阶段一代码见 `D:\modworkspace\archive\stage1-editor-skeleton`）；重开前先读 `project-memory\sessions\HANDOVER-0002-stage1-wrap.md` 与 `spec\viewport-impl.md`，渲染方案 = ImmPtl 虚拟相机视口。
