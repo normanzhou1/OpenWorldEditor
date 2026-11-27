@@ -103,7 +103,9 @@ public class CameraView extends View {
     private UIElement cameraContent() {
         var content = column();
         content.addChildren(row(posX, posZ), row(posY, speedValue), row(yawValue, pitchValue),
-                wrappedHint("右键拖动：旋转视角"),
+                wrappedHint("左键拖动：平移画布"),
+                wrappedHint("中键拖动：自由视角"),
+                wrappedHint("右键拖动：旋转"),
                 wrappedHint("滚轮：缩放"),
                 wrappedHint("WASD / 空格 / Shift：移动"));
         return content;

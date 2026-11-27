@@ -20,22 +20,24 @@ import net.minecraft.client.Minecraft;
  * <ul>
  *   <li><b>Presentation</b> — LDLib2 draws through the same {@code GuiGraphicsExtractor} vanilla GUI
  *       does ({@code GUIContext.graphics}), so the viewport texture (a {@code TextureTarget} from the
- *       second world render) can be blitted exactly like on the hand-drawn screen, including the
- *       fog-colour backdrop for unrendered chunks and the opaque pipeline that ignores the target's
- *       alpha. The element also reports its own rectangle, so the viewport renderer renders for the
- *       shape it is shown in.
- *   <li><b>Input</b> — LDLib2's {@code mouseDown/mouseMove/mouseUp/mouseWheel} events carry screen
- *       GUI coordinates and the vanilla button index, so they map 1:1 onto the existing trackball and
- *       dolly calls; the camera controller itself is unchanged.
+ *       second world render) is blitted here the same way it was on the old hand-drawn screen,
+ *       including the fog-colour backdrop for unrendered chunks and the opaque pipeline that ignores
+ *       the target's alpha. The element also reports its own rectangle, so the viewport renderer
+ *       renders for the shape it is shown in.
+ *   <li><b>Input</b> — right-drag orbits, left-drag pans like a photo viewer, middle-drag is vanilla
+ *       mouse look. LDLib2's mouse events carry screen GUI coordinates and the vanilla button index,
+ *       so they map 1:1 onto the camera calls.
  * </ul>
  *
- * <p>Deliberately crosshair-free: the camera's centre is not a cursor, and the old screen's centre
- * marker was editor chrome rather than information.
+ * <p>There is no permanently drawn crosshair; one appears only while middle-drag look is active, so
+ * the centre marker is visible exactly when the mouse is acting as the vanilla camera.
  */
 public class ViewportElement extends UIElement {
 
-    /** Vanilla's right mouse button index (0 left, 1 right, 2 middle). */
+    /** Vanilla mouse button indices. */
+    private static final int LEFT_BUTTON = 0;
     private static final int RIGHT_BUTTON = 1;
+    private static final int MIDDLE_BUTTON = 2;
 
     public ViewportElement() {
         getLayout().widthPercent(100);
@@ -59,7 +61,7 @@ public class ViewportElement extends UIElement {
             return;
         }
         // Report the rectangle first: the viewport renderer renders for its shape, and viewRay()
-        // (the trackball's screen-to-view mapping) reads the same rectangle.
+        // (the mouse-to-view mapping) reads the same rectangle.
         EditorViewport.setPresentationRect(new EditorViewport.Rect(x, y, right - x, bottom - y));
         var target = EditorViewport.targetOrNull();
         if (target == null) {
@@ -71,33 +73,66 @@ public class ViewportElement extends UIElement {
         gui.graphics.fill(x, y, right, bottom, ViewportBlit.backdropColor());
         ViewportBlit.blit(gui.graphics, target.getColorTextureView(), sampler,
                 x, y, right, bottom, 0.0f, 1.0f, 1.0f, 0.0f);
+        if (EditorCameraController.isLooking()) {
+            drawCrosshair(gui, x, y, right, bottom);
+        }
+    }
+
+    /** Vanilla-like white cross with a soft shadow, only while middle-drag look is active. */
+    private static void drawCrosshair(GUIContext gui, int x, int y, int right, int bottom) {
+        int centreX = (x + right) / 2;
+        int centreY = (y + bottom) / 2;
+        int shadow = 0x66000000;
+        int white = 0xFFFFFFFF;
+        // Shadow one pixel down-right, then the cross.
+        gui.graphics.fill(centreX - 5 + 1, centreY + 1, centreX + 6 + 1, centreY + 2, shadow);
+        gui.graphics.fill(centreX + 1, centreY - 5 + 1, centreX + 2, centreY + 6 + 1, shadow);
+        gui.graphics.fill(centreX - 5, centreY, centreX + 6, centreY + 1, white);
+        gui.graphics.fill(centreX, centreY - 5, centreX + 1, centreY + 6, white);
     }
 
     private void onMouseDown(UIEvent event) {
-        if (event.button != RIGHT_BUTTON) {
-            return;
-        }
-        // A locked view (top / left / right) refuses rotation: the view cube is the way back to free
-        // navigation, and the locked directions are what the dedicated views mean.
-        if (EditorCameraController.canOrbit()) {
-            EditorCameraController.beginOrbit(Minecraft.getInstance(), event.x, event.y);
+        Minecraft client = Minecraft.getInstance();
+        switch (event.button) {
+            case LEFT_BUTTON -> EditorCameraController.beginPan(client, event.x, event.y);
+            case MIDDLE_BUTTON -> EditorCameraController.beginLook(client, event.x, event.y);
+            case RIGHT_BUTTON -> {
+                // A locked view (top / left / right) refuses rotation: the view cube is the way back
+                // to free navigation, and the locked directions are what the dedicated views mean.
+                if (EditorCameraController.canOrbit()) {
+                    EditorCameraController.beginOrbit(client, event.x, event.y);
+                }
+            }
+            default -> {
+                return;
+            }
         }
         event.stopPropagation();
     }
 
     private void onMouseMove(UIEvent event) {
-        if (!EditorCameraController.isOrbiting()) {
+        Minecraft client = Minecraft.getInstance();
+        if (EditorCameraController.isLooking()) {
+            EditorCameraController.look(event.x, event.y);
+        } else if (EditorCameraController.isPanning()) {
+            EditorCameraController.pan(client, event.x, event.y);
+        } else if (EditorCameraController.isOrbiting()) {
+            EditorCameraController.orbit(client, event.x, event.y);
+        } else {
             return;
         }
-        EditorCameraController.orbit(Minecraft.getInstance(), event.x, event.y);
         event.stopPropagation();
     }
 
     private void onMouseUp(UIEvent event) {
-        if (event.button != RIGHT_BUTTON) {
-            return;
+        switch (event.button) {
+            case LEFT_BUTTON -> EditorCameraController.endPan();
+            case MIDDLE_BUTTON -> EditorCameraController.endLook();
+            case RIGHT_BUTTON -> EditorCameraController.endOrbit();
+            default -> {
+                return;
+            }
         }
-        EditorCameraController.endOrbit();
         event.stopPropagation();
     }
 

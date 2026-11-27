@@ -2,24 +2,30 @@ package com.norman.client.ldlib.ui;
 
 import com.lowdragmc.lowdraglib2.editor.ui.View;
 import com.lowdragmc.lowdraglib2.gui.ui.UIElement;
+import com.lowdragmc.lowdraglib2.gui.ui.data.Horizontal;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Label;
+import com.lowdragmc.lowdraglib2.gui.ui.elements.Slider;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
 import com.norman.client.viewport.EditorCameraController;
-import com.norman.client.viewport.EditorViewport;
+import dev.vfyjxf.taffy.style.AlignContent;
 import dev.vfyjxf.taffy.style.AlignItems;
 import dev.vfyjxf.taffy.style.FlexDirection;
 import net.minecraft.network.chat.Component;
 
 /**
- * Axiom-style bottom status bar: control hints on the left, live editor state on the right.
+ * Axiom-style bottom status bar: control hints on the left, and the flight-speed slider on the right.
  *
- * <p>Only controls that actually exist are listed, so the bar stays honest while still giving the
- * editor its full-width footer.
+ * <p>The slider is the Axiom position (bottom-right, next to its value). It drives the free camera's
+ * blocks-per-second setting through {@link EditorCameraController#setSpeed(double)}.
  */
 public class StatusBarView extends View {
 
+    private static final float SPEED_MIN = 1.0f;
+    private static final float SPEED_MAX = 64.0f;
+
     private final Label left = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 8.0f);
-    private final Label right = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 8.0f);
+    private final Label speedValue = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 8.0f);
+    private final Slider speedSlider = new Slider.Horizontal();
 
     private int ticks;
 
@@ -38,13 +44,35 @@ public class StatusBarView extends View {
                 .gapAll(6));
         addChildren(root);
 
-        left.layout(layout -> layout.widthPercent(78));
+        left.layout(layout -> layout.widthPercent(55));
         left.textStyle(style -> style.textWrap(com.lowdragmc.lowdraglib2.gui.ui.data.TextWrap.HIDE));
-        right.layout(layout -> layout.widthPercent(22));
-        right.textStyle(style -> style
-                .textShadow(false)
-                .textAlignHorizontal(com.lowdragmc.lowdraglib2.gui.ui.data.Horizontal.RIGHT));
-        root.addChildren(left, right);
+
+        var controls = new UIElement();
+        controls.layout(layout -> layout
+                .widthPercent(45)
+                .flexDirection(FlexDirection.ROW)
+                .alignItems(AlignItems.CENTER)
+                .justifyContent(AlignContent.FLEX_END)
+                .gapAll(4));
+        var caption = AxiomTheme.label(Component.literal("速度"), AxiomTheme.TEXT_MUTED, 8.0f);
+        speedSlider.layout(layout -> layout.width(130).height(10));
+        speedSlider.setRange(SPEED_MIN, SPEED_MAX);
+        speedSlider.setValue((float) EditorCameraController.speed());
+        speedSlider.sliderStyle(style -> style.trackSize(3).handleSize(7).sliderStep(0.04f));
+        speedSlider.track(track -> track.style(style -> style.backgroundTexture(AxiomTheme.fill(AxiomTheme.BORDER))));
+        speedSlider.fill(fill -> fill.style(style -> style.backgroundTexture(AxiomTheme.fill(AxiomTheme.ACCENT))));
+        speedSlider.handle(handle -> handle.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(0xFFD8D8D8))
+                .hoverTexture(AxiomTheme.fill(0xFFFFFFFF))
+                .pressedTexture(AxiomTheme.fill(0xFFBFBFBF))));
+        speedSlider.setOnValueChanged(value -> EditorCameraController.setSpeed(value));
+        speedValue.layout(layout -> layout.width(48));
+        speedValue.textStyle(style -> style
+                .textAlignHorizontal(Horizontal.RIGHT)
+                .textShadow(false));
+        controls.addChildren(caption, speedSlider, speedValue);
+
+        root.addChildren(left, controls);
 
         refresh();
         addEventListener(UIEvents.TICK, event -> {
@@ -56,9 +84,11 @@ public class StatusBarView extends View {
 
     private void refresh() {
         left.setText(Component.literal(
-                "右键 - 旋转视角    ·    滚轮 - 缩放    ·    WASD / 空格 / Shift - 移动    ·    右 Shift - 关闭"));
-        var mode = EditorCameraController.viewMode();
-        right.setText(Component.literal("视角：" + Component.translatable(mode.translationKey()).getString()
-                + "    ·    速度 " + String.format("%.2f", EditorViewport.camera().speed())));
+                "左键 - 拖动画布    ·    中键 - 视角    ·    右键 - 旋转    ·    滚轮 - 缩放    ·    WASD/空格/Shift - 移动"));
+        double speed = EditorCameraController.speed();
+        speedValue.setText(Component.literal(String.format("%.2f", speed)));
+        if (!speedSlider.isDragging() && Math.abs(speedSlider.getValue() - speed) > 0.001) {
+            speedSlider.setValue((float) speed);
+        }
     }
 }

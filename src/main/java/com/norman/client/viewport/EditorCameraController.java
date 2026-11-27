@@ -40,11 +40,15 @@ public final class EditorCameraController {
     private static final double ORBIT_MIN_DISTANCE = 4.0;
     private static final double ORBIT_MAX_DISTANCE = 192.0;
     /**
-     * Multiplier on the trackball angle. 1.0 would make the grabbed direction follow the cursor
-     * exactly, which felt far too fast in the viewport's widened field of view; 0.2 keeps the same
-     * direction of motion at a comfortable rate (user feedback on 0.4: still too fast).
+     * Multiplier on the trackball angle. The user asked for slower twice (1.0 → 0.4 → 0.2); this is
+     * the third reduction, so orbit inputs are deliberately gentle.
      */
-    private static final double ORBIT_SENSITIVITY = 0.2;
+    private static final double ORBIT_SENSITIVITY = 0.12;
+    /**
+     * Degrees of middle-drag look per GUI pixel, matching the feel of vanilla mouse look: dragging
+     * right turns the view right (yaw increases), dragging down looks down (pitch increases).
+     */
+    private static final double LOOK_SENSITIVITY = 0.15;
     /**
      * Distance the camera is placed at when switching to a locked view (top / left / right).
      *
@@ -99,6 +103,18 @@ public final class EditorCameraController {
     /** Unit world direction grabbed at drag start; it is kept under the cursor for the whole drag. */
     private static double[] grabDirection;
 
+    /** Left-drag photo-viewer pan: the world point grabbed at press stays under the cursor. */
+    private static boolean panning;
+    private static double panAnchorX;
+    private static double panAnchorY;
+    private static double panAnchorZ;
+    private static double panDistance;
+
+    /** Middle-drag free look, with the vanilla-style crosshair shown while it is active. */
+    private static boolean looking;
+    private static double lookLastX;
+    private static double lookLastY;
+
     private EditorCameraController() {
     }
 
@@ -107,12 +123,20 @@ public final class EditorCameraController {
         if (!EditorViewport.isActive() || client.player == null) {
             // A drag that was in progress when the editor closed must not survive into the next one.
             endOrbit();
+            endPan();
+            endLook();
             return;
         }
         EditorCamera camera = EditorViewport.camera();
         if (orbiting && !isRightButtonDown(client)) {
             // The release event is lost when the cursor leaves the window; recover on the next tick.
             endOrbit();
+        }
+        if (panning && !isButtonDown(client, GLFW.GLFW_MOUSE_BUTTON_LEFT)) {
+            endPan();
+        }
+        if (looking && !isButtonDown(client, GLFW.GLFW_MOUSE_BUTTON_MIDDLE)) {
+            endLook();
         }
         if (EditorViewport.consumeSnap()) {
             Vec3 eye = client.player.getEyePosition();
@@ -154,6 +178,26 @@ public final class EditorCameraController {
         return orbiting;
     }
 
+    /** True while a left-drag pan is in progress (the world follows the cursor). */
+    public static boolean isPanning() {
+        return panning;
+    }
+
+    /** True while a middle-drag look is in progress; the viewport draws its crosshair then. */
+    public static boolean isLooking() {
+        return looking;
+    }
+
+    /** Sets the free-camera flight speed in blocks per second (the bottom-bar slider). */
+    public static void setSpeed(double speed) {
+        EditorViewport.camera().setSpeed(speed);
+    }
+
+    /** The free-camera flight speed in blocks per second. */
+    public static double speed() {
+        return EditorViewport.camera().speed();
+    }
+
     /** The facing the camera is locked to; {@link ViewMode#PERSPECTIVE} for free navigation. */
     public static ViewMode viewMode() {
         return viewMode;
@@ -177,6 +221,8 @@ public final class EditorCameraController {
             return;
         }
         endOrbit();
+        endPan();
+        endLook();
         if (mode == ViewMode.PERSPECTIVE) {
             viewMode = ViewMode.PERSPECTIVE;
             return;
@@ -209,6 +255,8 @@ public final class EditorCameraController {
     public static void resetViewMode() {
         viewMode = ViewMode.PERSPECTIVE;
         endOrbit();
+        endPan();
+        endLook();
     }
 
     /**
@@ -219,6 +267,8 @@ public final class EditorCameraController {
         if (!EditorViewport.isActive() || !canOrbit()) {
             return;
         }
+        endPan();
+        endLook();
         EditorCamera camera = EditorViewport.camera();
         double[] grab = worldDirection(client, camera, mouseX, mouseY);
         if (grab == null) {
@@ -274,11 +324,98 @@ public final class EditorCameraController {
         grabDirection = null;
     }
 
-    /** True while the physical right mouse button is held (used to recover from a lost release). */
+    /**
+     * Starts a left-drag pan.
+     *
+     * <p>The world point under the cursor at press time is remembered and kept under the cursor for
+     * the whole drag — the photo-viewer gesture: the image moves with the hand, so the camera moves
+     * the opposite way. The grabbed point sits on the plane at the current pivot distance (terrain
+     * hit when there is one), which gives a scale that matches the geometry being looked at.
+     */
+    public static void beginPan(Minecraft client, double mouseX, double mouseY) {
+        if (!EditorViewport.isActive()) {
+            return;
+        }
+        endOrbit();
+        endLook();
+        EditorCamera camera = EditorViewport.camera();
+        double[] direction = worldDirection(client, camera, mouseX, mouseY);
+        if (direction == null) {
+            return;
+        }
+        panDistance = Math.max(ORBIT_MIN_DISTANCE,
+                Math.min(ORBIT_MAX_DISTANCE, pivotDistance(client, camera)));
+        panAnchorX = camera.x() + direction[0] * panDistance;
+        panAnchorY = camera.y() + direction[1] * panDistance;
+        panAnchorZ = camera.z() + direction[2] * panDistance;
+        panning = true;
+        ViewportLog.event("pan begin: anchor {}, distance {} blocks",
+                ViewportLog.pos(panAnchorX, panAnchorY, panAnchorZ),
+                String.format("%.1f", panDistance));
+    }
+
+    /** One pan step towards the current cursor position (left button held). */
+    public static void pan(Minecraft client, double mouseX, double mouseY) {
+        if (!panning) {
+            return;
+        }
+        EditorCamera camera = EditorViewport.camera();
+        double[] direction = worldDirection(client, camera, mouseX, mouseY);
+        if (direction == null) {
+            return;
+        }
+        camera.setPosition(
+                panAnchorX - direction[0] * panDistance,
+                panAnchorY - direction[1] * panDistance,
+                panAnchorZ - direction[2] * panDistance);
+    }
+
+    public static void endPan() {
+        panning = false;
+    }
+
+    /**
+     * Starts a middle-drag look. Only free perspective accepts it; a locked view stays locked.
+     */
+    public static void beginLook(Minecraft client, double mouseX, double mouseY) {
+        if (!EditorViewport.isActive() || viewMode != ViewMode.PERSPECTIVE) {
+            return;
+        }
+        endOrbit();
+        endPan();
+        looking = true;
+        lookLastX = mouseX;
+        lookLastY = mouseY;
+        ViewportLog.event("look begin at ({}, {})", String.format("%.0f", mouseX), String.format("%.0f", mouseY));
+    }
+
+    /** One vanilla-style look step: dragging right turns right, dragging down looks down. */
+    public static void look(double mouseX, double mouseY) {
+        if (!looking) {
+            return;
+        }
+        double deltaX = mouseX - lookLastX;
+        double deltaY = mouseY - lookLastY;
+        lookLastX = mouseX;
+        lookLastY = mouseY;
+        if (deltaX == 0.0 && deltaY == 0.0) {
+            return;
+        }
+        EditorViewport.camera().look(deltaX * LOOK_SENSITIVITY, deltaY * LOOK_SENSITIVITY);
+    }
+
+    public static void endLook() {
+        looking = false;
+    }
+
     private static boolean isRightButtonDown(Minecraft client) {
+        return isButtonDown(client, GLFW.GLFW_MOUSE_BUTTON_RIGHT);
+    }
+
+    /** True while a physical mouse button is held (used to recover from a lost release). */
+    private static boolean isButtonDown(Minecraft client, int button) {
         long handle = client.getWindow().handle();
-        return handle != 0L
-                && GLFW.glfwGetMouseButton(handle, GLFW.GLFW_MOUSE_BUTTON_RIGHT) == GLFW.GLFW_PRESS;
+        return handle != 0L && GLFW.glfwGetMouseButton(handle, button) == GLFW.GLFW_PRESS;
     }
 
     /** Moves the camera along its view direction, in blocks (wheel dolly). */
@@ -293,6 +430,11 @@ public final class EditorCameraController {
             pivotX += dx;
             pivotY += dy;
             pivotZ += dz;
+        }
+        if (panning) {
+            panAnchorX += dx;
+            panAnchorY += dy;
+            panAnchorZ += dz;
         }
     }
 

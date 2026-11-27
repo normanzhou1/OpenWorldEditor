@@ -96,7 +96,9 @@ public class ToolBarView extends View {
         var name = AxiomTheme.label(Component.literal("相机移动"), AxiomTheme.TEXT, 9.0f);
         name.layout(layout -> layout.widthPercent(100));
         content.addChildren(name,
-                hint("右键拖动：旋转视角"),
+                hint("左键拖动：平移画布"),
+                hint("中键拖动：自由视角"),
+                hint("右键拖动：旋转"),
                 hint("滚轮：缩放"),
                 hint("WASD / 空格 / Shift：移动"),
                 hint("右 Shift：关闭编辑器"));

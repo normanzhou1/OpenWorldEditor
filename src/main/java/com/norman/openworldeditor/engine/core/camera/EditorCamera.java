@@ -130,6 +130,14 @@ public final class EditorCamera {
         speed = Math.max(MIN_SPEED, Math.min(MAX_SPEED, speed * factor));
     }
 
+    /** Sets the speed directly, clamped to {@code [MIN_SPEED, MAX_SPEED]} (the flight-speed slider). */
+    public void setSpeed(double value) {
+        if (Double.isNaN(value) || Double.isInfinite(value)) {
+            throw new IllegalArgumentException("speed must be finite, got " + value);
+        }
+        speed = Math.max(MIN_SPEED, Math.min(MAX_SPEED, value));
+    }
+
     /** Unit vector the camera looks along. */
     public double[] viewVector() {
         double yawRadians = Math.toRadians(yaw);
