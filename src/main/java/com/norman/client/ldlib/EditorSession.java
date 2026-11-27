@@ -34,6 +34,8 @@ public final class EditorSession {
     private static boolean hidHud;
     /** GUI scale that was in effect before the editor forced its own, or {@code null} if unchanged. */
     private static Integer savedGuiScale;
+    /** Ticks since the editor opened; used to notice a window resize. */
+    private static int guiScaleTicks;
 
     private EditorSession() {
     }
@@ -60,6 +62,7 @@ public final class EditorSession {
         }
         ViewportLog.resetBudget();
         EditorCameraController.resetViewMode();
+        guiScaleTicks = 0;
         // A 4K window on GUI scale auto ends up around scale 6 (480x300 GUI px), which leaves the
         // dock panes too small for their content and the cube. The editor picks a scale that gives it
         // a ~960 px-wide working area and puts the player's scale back when it closes.
@@ -130,6 +133,12 @@ public final class EditorSession {
             restoreHud(client);
             scheduleEditorGuiScaleRestore(client);
             ViewportLog.event("editor: closed from its own UI");
+            return;
+        }
+        if (open && ++guiScaleTicks % 20 == 0) {
+            // The window can be resized or maximized after the editor opened (quickPlay starts it in
+            // a small window); the editor scale has to follow or the whole UI ends up microscopic.
+            applyEditorGuiScale(client);
         }
     }
 
@@ -164,10 +173,15 @@ public final class EditorSession {
         if (window.getGuiScale() == target) {
             return;
         }
-        savedGuiScale = client.options.guiScale().get();
+        // Only the first call records the player's scale; later calls are the window being resized or
+        // maximized while the editor is open, and must not overwrite the value to restore.
+        if (savedGuiScale == null) {
+            savedGuiScale = client.options.guiScale().get();
+        }
+        int previous = window.getGuiScale();
         client.options.guiScale().set(target);
         client.resizeGui();
-        ViewportLog.event("editor: gui scale {} -> {} ({}x{} px window)", savedGuiScale, target,
+        ViewportLog.event("editor: gui scale {} -> {} ({}x{} px window)", previous, target,
                 window.getWidth(), window.getHeight());
     }
 
