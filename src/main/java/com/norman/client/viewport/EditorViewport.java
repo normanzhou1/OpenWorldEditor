@@ -39,6 +39,12 @@ public final class EditorViewport {
     private static boolean active;
     private static boolean snapPending = true;
     private static TextureTarget target;
+    /**
+     * Set by the host that currently presents the world view (the LDLib2 editor's viewport element)
+     * to report the rectangle it draws the view into; {@code null} while the built-in dock layout is
+     * in charge.
+     */
+    private static Rect presentationRect;
 
     // Where the player was when the editor opened, so closing the editor puts them back.
     private static Vec3 entryPosition;
@@ -242,8 +248,19 @@ public final class EditorViewport {
 
     /** The current viewport rectangle for the live GUI size. */
     public static Rect viewportRect() {
+        if (presentationRect != null && presentationRect.width() > 0 && presentationRect.height() > 0) {
+            return presentationRect;
+        }
         Minecraft client = Minecraft.getInstance();
         return viewportRect(client.getWindow().getGuiScaledWidth(), client.getWindow().getGuiScaledHeight());
+    }
+
+    /**
+     * Reports the rectangle the world view is currently presented in, for hosts that are not the
+     * built-in dock layout (the LDLib2 editor view). {@code null} restores the dock layout.
+     */
+    public static void setPresentationRect(Rect rect) {
+        presentationRect = rect;
     }
 
     /** The world texture's rectangle and the vertical field of view it is rendered with. */

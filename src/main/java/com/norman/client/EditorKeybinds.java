@@ -1,6 +1,7 @@
 package com.norman.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import com.norman.client.ldlib.LdlibEditorSpike;
 import com.norman.client.viewport.EditorScreen;
 import com.norman.client.viewport.EditorViewport;
 import com.norman.client.viewport.ViewportLog;
@@ -19,6 +20,7 @@ public final class EditorKeybinds {
 
     private static KeyMapping toggle;
     private static boolean frameModeWasDown;
+    private static boolean ldlibEditorWasDown;
 
     private EditorKeybinds() {
     }
@@ -39,11 +41,26 @@ public final class EditorKeybinds {
             setEditorOpen(client, !EditorViewport.isActive());
         }
         pollFrameMode(client);
-        // The screen can be closed by other means (ESC is handled by the screen itself); keep the
-        // viewport state and the screen in sync so the renderer never runs without visible geometry.
-        if (EditorViewport.isActive() && !(client.gui.screen() instanceof EditorScreen)) {
+        pollLdlibEditor(client);
+        // The screen can be closed by other means (ESC is handled by the screen itself, the LDLib2
+        // editor closes itself); keep the viewport state and the screen in sync so the renderer never
+        // runs without visible geometry.
+        if (EditorViewport.isActive() && client.gui.screen() == null) {
             EditorViewport.setActive(false);
         }
+    }
+
+    /**
+     * L toggles the LDLib2 editor spike. Read from the physical key: the LDLib2 editor is itself a
+     * screen, and Minecraft stops feeding key mappings while a screen is open, so closing it again
+     * needs the same physical read.
+     */
+    private static void pollLdlibEditor(Minecraft client) {
+        boolean down = InputConstants.isKeyDown(client.getWindow(), GLFW.GLFW_KEY_L);
+        if (down && !ldlibEditorWasDown) {
+            LdlibEditorSpike.toggle(client);
+        }
+        ldlibEditorWasDown = down;
     }
 
     /**

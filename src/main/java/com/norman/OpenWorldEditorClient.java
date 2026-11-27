@@ -1,6 +1,7 @@
 package com.norman;
 
 import com.norman.client.EditorKeybinds;
+import com.norman.client.ldlib.LdlibEditorSpike;
 import com.norman.client.viewport.EditorCameraController;
 import net.minecraft.client.Minecraft;
 import net.neoforged.api.distmarker.Dist;
@@ -51,5 +52,6 @@ public class OpenWorldEditorClient {
         Minecraft client = Minecraft.getInstance();
         EditorKeybinds.poll(client);
         EditorCameraController.tick(client);
+        LdlibEditorSpike.tick(client);
     }
 }
