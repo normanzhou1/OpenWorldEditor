@@ -9,30 +9,15 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Shared state of the editor viewport: whether it is showing, the free camera, the dock geometry and
- * the off-screen target the world is rendered into.
+ * Shared state of the editor viewport: whether it is showing, the free camera, the rectangle it is
+ * presented in and the off-screen target the world is rendered into.
  *
- * <p>Both the renderer (which renders the world into the target) and the screen (which blits the
- * target into the viewport rectangle) read from here, so they cannot disagree about the rectangle or
- * the target's pixel size.
+ * <p>Both the renderer (which renders the world into the target) and the editor UI (which blits the
+ * target into the viewport view) read from here, so they cannot disagree about the rectangle or the
+ * target's pixel size. The rectangle is reported by the host every frame; the fallback below is only
+ * used during the frame in which the editor opens, before the UI has laid itself out.
  */
 public final class EditorViewport {
-
-    /** Top and bottom dock bar thickness in GUI pixels; the viewport is what is left in the middle. */
-    public static final int PANEL_TOP = 20;
-    public static final int PANEL_BOTTOM = 22;
-
-    /**
-     * The side panels take a share of the GUI width instead of a fixed number of pixels.
-     *
-     * <p>With a fixed width they took 62% of the screen at GUI scale 6 (a 2880 px window), which
-     * left a narrow strip of viewport; a narrow viewport needs a very wide vertical field of view to
-     * keep the main view's horizontal span, and that shows as badly stretched ground at the bottom.
-     */
-    private static final float PANEL_LEFT_FRACTION = 0.18f;
-    private static final float PANEL_RIGHT_FRACTION = 0.20f;
-    /** Keep the side panels wide enough for their title on tiny GUI sizes. */
-    private static final int PANEL_SIDE_MIN = 64;
 
     private static final EditorCamera CAMERA = EditorCamera.atOrigin();
 
@@ -225,34 +210,17 @@ public final class EditorViewport {
         return true;
     }
 
-    /** Left toolbox width in GUI pixels. */
-    public static int panelLeft(int guiWidth) {
-        return Math.max(PANEL_SIDE_MIN, Math.round(guiWidth * PANEL_LEFT_FRACTION));
-    }
-
-    /** Right inspector width in GUI pixels. */
-    public static int panelRight(int guiWidth) {
-        return Math.max(PANEL_SIDE_MIN, Math.round(guiWidth * PANEL_RIGHT_FRACTION));
-    }
-
     /** The viewport rectangle for the current GUI size, in GUI-scaled pixels. */
-    public static Rect viewportRect(int guiWidth, int guiHeight) {
-        int left = panelLeft(guiWidth);
-        int right = panelRight(guiWidth);
-        return new Rect(
-                left,
-                PANEL_TOP,
-                Math.max(0, guiWidth - left - right),
-                Math.max(0, guiHeight - PANEL_TOP - PANEL_BOTTOM));
-    }
-
-    /** The current viewport rectangle for the live GUI size. */
     public static Rect viewportRect() {
         if (presentationRect != null && presentationRect.width() > 0 && presentationRect.height() > 0) {
             return presentationRect;
         }
+        // Only reachable on the opening frame, before the editor UI has laid its viewport view out:
+        // render the whole window so there is something to show, then the host reports the real box.
         Minecraft client = Minecraft.getInstance();
-        return viewportRect(client.getWindow().getGuiScaledWidth(), client.getWindow().getGuiScaledHeight());
+        return new Rect(0, 0,
+                client.getWindow().getGuiScaledWidth(),
+                client.getWindow().getGuiScaledHeight());
     }
 
     /**

@@ -15,7 +15,7 @@ import net.minecraft.client.Minecraft;
 
 /**
  * Presents the editor's world view inside an LDLib2 view and forwards the mouse to the editor
- * camera. This is the part of the spike that answers the two open questions:
+ * camera.
  *
  * <ul>
  *   <li><b>Presentation</b> — LDLib2 draws through the same {@code GuiGraphicsExtractor} vanilla GUI
@@ -28,6 +28,9 @@ import net.minecraft.client.Minecraft;
  *       GUI coordinates and the vanilla button index, so they map 1:1 onto the existing trackball and
  *       dolly calls; the camera controller itself is unchanged.
  * </ul>
+ *
+ * <p>Deliberately crosshair-free: the camera's centre is not a cursor, and the old screen's centre
+ * marker was editor chrome rather than information.
  */
 public class ViewportElement extends UIElement {
 
@@ -60,6 +63,8 @@ public class ViewportElement extends UIElement {
         EditorViewport.setPresentationRect(new EditorViewport.Rect(x, y, right - x, bottom - y));
         var target = EditorViewport.targetOrNull();
         if (target == null) {
+            // The first frame after opening: the world texture for this rectangle is one frame away.
+            gui.graphics.fill(x, y, right, bottom, 0xFF14181F);
             return;
         }
         GpuSampler sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
@@ -72,7 +77,11 @@ public class ViewportElement extends UIElement {
         if (event.button != RIGHT_BUTTON) {
             return;
         }
-        EditorCameraController.beginOrbit(Minecraft.getInstance(), event.x, event.y);
+        // A locked view (top / left / right) refuses rotation: the view cube is the way back to free
+        // navigation, and the locked directions are what the dedicated views mean.
+        if (EditorCameraController.canOrbit()) {
+            EditorCameraController.beginOrbit(Minecraft.getInstance(), event.x, event.y);
+        }
         event.stopPropagation();
     }
 

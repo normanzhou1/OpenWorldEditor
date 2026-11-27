@@ -1,0 +1,213 @@
+package com.norman.client.ldlib;
+
+import com.lowdragmc.lowdraglib2.LDLib2;
+import com.lowdragmc.lowdraglib2.editor.ui.EditorWindow;
+import com.lowdragmc.lowdraglib2.gui.holder.ModularUIScreen;
+import com.lowdragmc.lowdraglib2.gui.ui.elements.TextArea;
+import com.lowdragmc.lowdraglib2.gui.ui.elements.TextField;
+import com.norman.client.viewport.EditorCameraController;
+import com.norman.client.viewport.EditorViewport;
+import com.norman.client.viewport.ViewportLog;
+import net.minecraft.client.Minecraft;
+import net.minecraft.resources.Identifier;
+
+/**
+ * Client-side lifetime of the editor: opens and closes the LDLib2 editor window and keeps the
+ * viewport renderer, the vanilla HUD and the camera controller in step with it.
+ *
+ * <p>The key itself is polled in {@code EditorKeybinds}: the editor is a screen, and Minecraft stops
+ * feeding key mappings while one is open, so the same physical key has to both open and close it.
+ * Opening hides the vanilla HUD (Axiom-style: no hotbar, no crosshair) and closing restores whatever
+ * it was before, so a player who edits with F1 toggled does not get the HUD forced back on.
+ *
+ * <p>The editor window can also close itself (its title-bar X, the File menu, a project closing).
+ * {@link #tick} notices that the screen is gone and performs the same cleanup, so the viewport
+ * renderer never keeps rendering an invisible world.
+ */
+public final class EditorSession {
+
+    private static final Identifier WINDOW_ID = LDLib2.id("openworldeditor");
+
+    private static boolean open;
+    private static EditorWindow window;
+    /** True while the editor hid the HUD, i.e. it was visible when the editor opened. */
+    private static boolean hidHud;
+    /** GUI scale that was in effect before the editor forced its own, or {@code null} if unchanged. */
+    private static Integer savedGuiScale;
+
+    private EditorSession() {
+    }
+
+    public static boolean isOpen() {
+        return open;
+    }
+
+    /**
+     * Toggles the editor. Called from the client tick on the physical open key, when no other screen
+     * is in the way.
+     */
+    public static void toggle(Minecraft client) {
+        if (open) {
+            close(client);
+        } else if (client.gui.screen() == null) {
+            open(client);
+        }
+    }
+
+    private static void open(Minecraft client) {
+        if (open || client.level == null || client.player == null || client.gui.screen() != null) {
+            return;
+        }
+        ViewportLog.resetBudget();
+        EditorCameraController.resetViewMode();
+        // A 4K window on GUI scale auto ends up around scale 6 (480x300 GUI px), which leaves the
+        // dock panes too small for their content and the cube. The editor picks a scale that gives it
+        // a ~960 px-wide working area and puts the player's scale back when it closes.
+        applyEditorGuiScale(client);
+        // Activate first: the viewport renderer has to render into the target before the view element
+        // draws it, and the view element's first frame reports the docked rectangle.
+        EditorViewport.setActive(true);
+        // The editor owns the whole screen: the HUD (crosshair included) is not part of its UI. The
+        // viewport itself deliberately draws no crosshair. 26.2 has no hideGui option any more; the
+        // HUD is hidden through its own toggle, and only if it was visible to begin with.
+        hidHud = false;
+        if (!client.gui.hud.isHidden()) {
+            client.gui.hud.toggle();
+            hidHud = true;
+        }
+
+        open = true;
+        EditorWindow shown = EditorWindow.show(WINDOW_ID, ViewportEditor::new);
+        if (shown == null) {
+            // Already hosted in a window of its own. The game-window session cannot manage that host,
+            // so undo the activation instead of leaving a viewport with no screen behind it.
+            ViewportLog.event("editor: already open in a separate OS window, not taking it over");
+            open = false;
+            EditorViewport.setActive(false);
+            restoreHud(client);
+            restoreEditorGuiScale(client);
+            return;
+        }
+        window = shown;
+        ViewportLog.event("editor: opened {} (right shift closes)", WINDOW_ID);
+    }
+
+    /** Closes the editor and restores the player pose, the camera and the HUD. */
+    public static void close(Minecraft client) {
+        if (!open) {
+            return;
+        }
+        open = false;
+        EditorWindow closing = window;
+        window = null;
+        // The player pose is restored here, before the screen goes away, so the next frame's main
+        // camera is already the player again.
+        EditorViewport.setPresentationRect(null);
+        EditorViewport.setActive(false);
+        EditorCameraController.resetViewMode();
+        if (closing != null) {
+            closing.closeWindow();
+        }
+        if (client.gui.screen() != null) {
+            client.gui.setScreen(null);
+        }
+        restoreHud(client);
+        scheduleEditorGuiScaleRestore(client);
+        ViewportLog.event("editor: closed");
+    }
+
+    /**
+     * Called every client tick: detects the window closing itself (title-bar X, File menu) and runs
+     * the same cleanup the toggle path runs.
+     */
+    public static void tick(Minecraft client) {
+        if (open && client.gui.screen() == null) {
+            open = false;
+            window = null;
+            EditorViewport.setPresentationRect(null);
+            EditorViewport.setActive(false);
+            EditorCameraController.resetViewMode();
+            restoreHud(client);
+            scheduleEditorGuiScaleRestore(client);
+            ViewportLog.event("editor: closed from its own UI");
+        }
+    }
+
+    /**
+     * Whether the focused element is currently a text input.
+     *
+     * <p>The camera controller reads the physical movement keys every tick (key mappings do not fire
+     * while a screen is open), so typing into an LDLib2 text field would otherwise fly the camera
+     * around behind the dialog. The controller asks this before building its movement input.
+     */
+    public static boolean isTextInputFocused() {
+        Minecraft client = Minecraft.getInstance();
+        if (!(client.gui.screen() instanceof ModularUIScreen screen)) {
+            return false;
+        }
+        var ui = screen.getModularUI();
+        var focused = ui == null ? null : ui.getFocusedElement();
+        return focused instanceof TextField || focused instanceof TextArea;
+    }
+
+    /**
+     * Roughly how wide the editor's working area should be in GUI pixels. The editor UI is laid out
+     * proportionally, so a very high auto GUI scale (4K window, scale 6 → 480 px) leaves the right
+     * pane too narrow for the view cube and its captions.
+     */
+    private static final int EDITOR_GUI_WIDTH = 960;
+
+    /** Forces a GUI scale that gives the editor a usable working area; remembers the old one. */
+    private static void applyEditorGuiScale(Minecraft client) {
+        var window = client.getWindow();
+        int target = Math.max(1, Math.min(4, Math.round(window.getWidth() / (float) EDITOR_GUI_WIDTH)));
+        if (window.getGuiScale() == target) {
+            return;
+        }
+        savedGuiScale = client.options.guiScale().get();
+        client.options.guiScale().set(target);
+        client.resizeGui();
+        ViewportLog.event("editor: gui scale {} -> {} ({}x{} px window)", savedGuiScale, target,
+                window.getWidth(), window.getHeight());
+    }
+
+    /**
+     * Queues the player's GUI scale restore for after the current tick.
+     *
+     * <p>{@code EditorWindow} records the GUI scale in its constructor and schedules its own restore
+     * while the closing screen is still current — it recorded the editor's scale (we changed the
+     * scale before creating it), so it would put the player back at the editor scale. Scheduling ours
+     * afterwards makes the player's original value the one that wins.
+     */
+    private static void scheduleEditorGuiScaleRestore(Minecraft client) {
+        if (savedGuiScale == null) {
+            return;
+        }
+        client.schedule(() -> restoreEditorGuiScale(client));
+    }
+
+    /** Puts the player's GUI scale back, if the editor changed it. */
+    private static void restoreEditorGuiScale(Minecraft client) {
+        if (savedGuiScale == null) {
+            return;
+        }
+        int saved = savedGuiScale;
+        savedGuiScale = null;
+        if (client.options.guiScale().get() != saved) {
+            client.options.guiScale().set(saved);
+            client.resizeGui();
+            ViewportLog.event("editor: gui scale restored to {}", saved);
+        }
+    }
+
+    /** Puts the HUD back on if the editor hid it and the player has not re-shown it meanwhile. */
+    private static void restoreHud(Minecraft client) {
+        if (!hidHud) {
+            return;
+        }
+        hidHud = false;
+        if (client.gui.hud.isHidden()) {
+            client.gui.hud.toggle();
+        }
+    }
+}

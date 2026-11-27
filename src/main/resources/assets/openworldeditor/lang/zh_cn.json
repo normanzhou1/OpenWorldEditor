@@ -1,0 +1,22 @@
+{
+  "view.openworldeditor.viewport": "视口",
+  "view.openworldeditor.tools": "工具",
+  "view.openworldeditor.camera": "视角",
+
+  "view.openworldeditor.cube.top": "俯视",
+  "view.openworldeditor.cube.left": "左视",
+  "view.openworldeditor.cube.right": "右视",
+  "view.openworldeditor.cube.tip": "点击立方体的面锁定视角；再次点击当前面回到透视。",
+
+  "view.openworldeditor.camera.mode.perspective": "透视",
+  "view.openworldeditor.camera.mode.top": "俯视图",
+  "view.openworldeditor.camera.mode.left": "左侧视图",
+  "view.openworldeditor.camera.mode.right": "右侧视图",
+  "view.openworldeditor.camera.current": "当前视角：%s",
+  "view.openworldeditor.camera.hint.click": "点击面切换视角",
+  "view.openworldeditor.camera.hint.toggle": "再点当前面回到透视",
+  "view.openworldeditor.camera.hint.orbit": "右键旋转 · 滚轮缩放",
+  "view.openworldeditor.camera.hint.move": "WASD 平移 · 空格升降",
+
+  "tool.openworldeditor.camera_move": "相机移动 — 右键拖动旋转、滚轮缩放、WASD/空格/Shift 平移"
+}

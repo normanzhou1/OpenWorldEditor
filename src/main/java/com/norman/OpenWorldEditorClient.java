@@ -1,7 +1,7 @@
 package com.norman;
 
 import com.norman.client.EditorKeybinds;
-import com.norman.client.ldlib.LdlibEditorSpike;
+import com.norman.client.ldlib.EditorSession;
 import com.norman.client.viewport.EditorCameraController;
 import net.minecraft.client.Minecraft;
 import net.neoforged.api.distmarker.Dist;
@@ -12,7 +12,6 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
-import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.gui.ConfigurationScreen;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 import net.neoforged.neoforge.common.NeoForge;
@@ -35,8 +34,8 @@ public class OpenWorldEditorClient {
         // Do not forget to add translations for the config options in the en_us.json file.
         container.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
 
-        // Key mappings are registered on the mod bus; ticking the editor is a game-bus event.
-        modEventBus.addListener(EditorKeybinds::register);
+        // The editor keys are polled on the game bus; there is no KeyMapping to register because
+        // right shift has to keep working while the editor screen (a screen) is open.
         NeoForge.EVENT_BUS.addListener(OpenWorldEditorClient::onClientTick);
     }
 
@@ -47,11 +46,11 @@ public class OpenWorldEditorClient {
         OpenWorldEditor.LOGGER.info("MINECRAFT NAME >> {}", Minecraft.getInstance().getUser().getName());
     }
 
-    /** Drives the editor keybind edge detection and the free camera once per client tick. */
+    /** Drives the editor keys, the editor window lifetime and the free camera once per client tick. */
     private static void onClientTick(ClientTickEvent.Post event) {
         Minecraft client = Minecraft.getInstance();
+        EditorSession.tick(client);
         EditorKeybinds.poll(client);
         EditorCameraController.tick(client);
-        LdlibEditorSpike.tick(client);
     }
 }

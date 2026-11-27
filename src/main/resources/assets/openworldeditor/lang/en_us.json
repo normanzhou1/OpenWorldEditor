@@ -9,5 +9,26 @@
   "openworldeditor.configuration.items": "Item List",
   "openworldeditor.configuration.logDirtBlock": "Log Dirt Block",
   "openworldeditor.configuration.magicNumberIntroduction": "Magic Number Text",
-  "openworldeditor.configuration.magicNumber": "Magic Number"
+  "openworldeditor.configuration.magicNumber": "Magic Number",
+
+  "view.openworldeditor.viewport": "Viewport",
+  "view.openworldeditor.tools": "Tools",
+  "view.openworldeditor.camera": "View",
+
+  "view.openworldeditor.cube.top": "TOP",
+  "view.openworldeditor.cube.left": "LEFT",
+  "view.openworldeditor.cube.right": "RIGHT",
+  "view.openworldeditor.cube.tip": "Click a face to lock the camera; click the active face to return to perspective.",
+
+  "view.openworldeditor.camera.mode.perspective": "Perspective",
+  "view.openworldeditor.camera.mode.top": "Top view",
+  "view.openworldeditor.camera.mode.left": "Left view",
+  "view.openworldeditor.camera.mode.right": "Right view",
+  "view.openworldeditor.camera.current": "Current view: %s",
+  "view.openworldeditor.camera.hint.click": "Click a face to switch view",
+  "view.openworldeditor.camera.hint.toggle": "Click the active face for perspective",
+  "view.openworldeditor.camera.hint.orbit": "Right-drag: rotate · Wheel: zoom",
+  "view.openworldeditor.camera.hint.move": "WASD: pan · Space/Shift: up/down",
+
+  "tool.openworldeditor.camera_move": "Camera move — right-drag orbit, wheel dolly, WASD/Space/Shift translate"
 }

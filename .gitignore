@@ -39,3 +39,5 @@ run/
 repo/
 !**/src/**/repo/
 run-server/
+# dev run console logs (runClient/runServer Tee output)
+logs/

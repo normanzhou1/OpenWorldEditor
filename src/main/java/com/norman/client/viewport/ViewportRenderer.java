@@ -13,7 +13,7 @@ import net.minecraft.world.phys.Vec3;
 
 /**
  * Renders the editor world a second time, from the free camera, into an off-screen {@link TextureTarget}
- * that {@link EditorScreen} blits into the viewport rectangle.
+ * that the editor UI (the LDLib2 viewport element) blits into the viewport rectangle.
  *
  * <p>Called at the head of {@code GameRenderer.extract}: the main view has not been extracted yet, so
  * everything written here ({@code gameRenderState.levelRenderState} in particular) is overwritten by the
@@ -118,7 +118,7 @@ public final class ViewportRenderer {
             levelExtractNanos = System.nanoTime() - stepNanos;
 
             // The fog colour is what vanilla paints the unrendered chunks with; use the same colour as
-            // the backdrop under the presented texture (see ViewportBlit / EditorScreen).
+            // the backdrop under the presented texture (see ViewportBlit / ViewportElement).
             var viewFog = gameRenderState.levelRenderState.cameraRenderState.fogData.color;
             ViewportBlit.setBackdrop(viewFog.x(), viewFog.y(), viewFog.z());
 

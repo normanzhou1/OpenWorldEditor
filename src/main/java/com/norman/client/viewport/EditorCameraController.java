@@ -45,6 +45,51 @@ public final class EditorCameraController {
      * direction of motion at a comfortable rate (user feedback on 0.4: still too fast).
      */
     private static final double ORBIT_SENSITIVITY = 0.2;
+    /**
+     * Distance the camera is placed at when switching to a locked view (top / left / right).
+     *
+     * <p>The switch keeps the point the camera is looking at and only changes the viewing
+     * direction around it, so the scene does not jump sideways. That distance is the terrain hit
+     * along the current view when there is one; the floor stops a wall right in front of the
+     * camera from putting the new eye inside the wall.
+     */
+    private static final double LOCKED_VIEW_MIN_DISTANCE = 24.0;
+
+    /**
+     * A fixed viewing direction the camera can be locked to.
+     *
+     * <p>These are the faces of the editor's view cube: {@link #TOP} looks straight down at the
+     * pivot, the two side views look horizontally at it from the west/east. Right-drag rotation is
+     * disabled while one is active — a modelling tool's orthographic-style views are not meant to
+     * be turned, and the cube is the way back to free navigation. Translation (WASD / Space /
+     * Shift), wheel dolly and chunk following keep working, because they only read the yaw.
+     */
+    public enum ViewMode {
+        PERSPECTIVE("perspective", 0.0f, 0.0f),
+        /** Looking straight down, north up — Minecraft yaw 180 puts -Z (north) at the top. */
+        TOP("top", 180.0f, 90.0f),
+        /** Looking east from the west side of the pivot, south on the right. */
+        LEFT("left", 270.0f, 0.0f),
+        /** Looking west from the east side of the pivot, north on the right. */
+        RIGHT("right", 90.0f, 0.0f);
+
+        private final String key;
+        private final float yaw;
+        private final float pitch;
+
+        ViewMode(String key, float yaw, float pitch) {
+            this.key = key;
+            this.yaw = yaw;
+            this.pitch = pitch;
+        }
+
+        /** Translation key of this mode's display name. */
+        public String translationKey() {
+            return "view.openworldeditor.camera.mode." + key;
+        }
+    }
+
+    private static ViewMode viewMode = ViewMode.PERSPECTIVE;
 
     private static boolean orbiting;
     private static double pivotX;
@@ -76,16 +121,19 @@ public final class EditorCameraController {
             camera.setRotation(client.player.getYRot(1.0f), client.player.getXRot(1.0f));
         }
         // While a screen is open Minecraft stops feeding key presses into KeyMappings, so their
-        // isDown() state would freeze at its last value. Read the physical keys directly then.
+        // isDown() state would freeze at its last value. Read the physical keys directly then. A
+        // focused text input means the keys belong to the field, not to the camera.
         boolean screenOpen = client.gui.screen() != null;
+        boolean typing = com.norman.client.ldlib.EditorSession.isTextInputFocused();
         Options options = client.options;
-        double forward = axis(client, screenOpen, options.keyUp, GLFW.GLFW_KEY_W)
+        double forward = typing ? 0.0 : axis(client, screenOpen, options.keyUp, GLFW.GLFW_KEY_W)
                 - axis(client, screenOpen, options.keyDown, GLFW.GLFW_KEY_S);
-        double strafe = axis(client, screenOpen, options.keyRight, GLFW.GLFW_KEY_D)
+        double strafe = typing ? 0.0 : axis(client, screenOpen, options.keyRight, GLFW.GLFW_KEY_D)
                 - axis(client, screenOpen, options.keyLeft, GLFW.GLFW_KEY_A);
-        double vertical = axis(client, screenOpen, options.keyJump, GLFW.GLFW_KEY_SPACE)
+        double vertical = typing ? 0.0 : axis(client, screenOpen, options.keyJump, GLFW.GLFW_KEY_SPACE)
                 - axis(client, screenOpen, options.keyShift, GLFW.GLFW_KEY_LEFT_SHIFT);
-        boolean sprint = axis(client, screenOpen, options.keySprint, GLFW.GLFW_KEY_LEFT_CONTROL) > 0;
+        boolean sprint = !typing
+                && axis(client, screenOpen, options.keySprint, GLFW.GLFW_KEY_LEFT_CONTROL) > 0;
         double beforeX = camera.x();
         double beforeY = camera.y();
         double beforeZ = camera.z();
@@ -106,12 +154,69 @@ public final class EditorCameraController {
         return orbiting;
     }
 
+    /** The facing the camera is locked to; {@link ViewMode#PERSPECTIVE} for free navigation. */
+    public static ViewMode viewMode() {
+        return viewMode;
+    }
+
+    /** Whether right-drag orbit is allowed. A locked view (top / left / right) refuses it. */
+    public static boolean canOrbit() {
+        return viewMode == ViewMode.PERSPECTIVE;
+    }
+
+    /**
+     * Locks the camera to one of the view-cube facings, or releases it again.
+     *
+     * <p>The eye is placed on the new viewing direction at the current pivot distance, keeping the
+     * world point that was being looked at: the view turns around that point instead of flying off
+     * somewhere else. Movement, dolly and the player follow keep working afterwards — they are
+     * expressed in yaw, and the locked yaws are ordinary yaws.
+     */
+    public static void setViewMode(ViewMode mode) {
+        if (mode == null || mode == viewMode) {
+            return;
+        }
+        endOrbit();
+        if (mode == ViewMode.PERSPECTIVE) {
+            viewMode = ViewMode.PERSPECTIVE;
+            return;
+        }
+        if (!EditorViewport.isActive()) {
+            return;
+        }
+        Minecraft client = Minecraft.getInstance();
+        EditorCamera camera = EditorViewport.camera();
+        double distance = Math.max(LOCKED_VIEW_MIN_DISTANCE,
+                Math.min(ORBIT_MAX_DISTANCE, pivotDistance(client, camera)));
+        double[] oldView = camera.viewVector();
+        double pivotX = camera.x() + oldView[0] * distance;
+        double pivotY = camera.y() + oldView[1] * distance;
+        double pivotZ = camera.z() + oldView[2] * distance;
+
+        viewMode = mode;
+        camera.setRotation(mode.yaw, mode.pitch);
+        double[] newView = camera.viewVector();
+        camera.setPosition(
+                pivotX - newView[0] * distance,
+                pivotY - newView[1] * distance,
+                pivotZ - newView[2] * distance);
+        ViewportLog.event("view mode: {} (pivot {}, distance {} blocks)",
+                mode, ViewportLog.pos(pivotX, pivotY, pivotZ),
+                String.format("%.1f", distance));
+    }
+
+    /** Returns to free navigation without moving the camera (used when the editor closes). */
+    public static void resetViewMode() {
+        viewMode = ViewMode.PERSPECTIVE;
+        endOrbit();
+    }
+
     /**
      * Starts a trackball drag at a GUI mouse position: the world direction under the cursor is
      * grabbed and the camera starts orbiting around the geometry on the view axis.
      */
     public static void beginOrbit(Minecraft client, double mouseX, double mouseY) {
-        if (!EditorViewport.isActive()) {
+        if (!EditorViewport.isActive() || !canOrbit()) {
             return;
         }
         EditorCamera camera = EditorViewport.camera();
