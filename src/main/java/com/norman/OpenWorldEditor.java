@@ -7,6 +7,7 @@ import com.mojang.logging.LogUtils;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTab;
@@ -15,6 +16,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockBehaviour;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.material.MapColor;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
@@ -25,6 +27,7 @@ import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import net.neoforged.neoforge.registries.DeferredBlock;
 import net.neoforged.neoforge.registries.DeferredHolder;
@@ -113,5 +116,24 @@ public class OpenWorldEditor {
     public void onServerStarting(ServerStartingEvent event) {
         // Do something when the server starts
         LOGGER.info("HELLO from server starting");
+    }
+
+    /**
+     * The editor camera drags the player entity along as its chunk-loading anchor and teleports it back
+     * when the editor closes, both of which are large, instant position jumps. Vanilla answers those
+     * with "moved too quickly", teleports the player straight back and makes the editor camera look
+     * broken (player never follows; pose restore is undone), so the check must be off while the
+     * client-driven editor exists.
+     *
+     * <p>Set through the {@link GameRules} API on purpose: 26.2 uses snake_case rule ids, and the old
+     * {@code gamerule playerMovementCheck false} command fails with "Incorrect argument" while only
+     * logging at INFO — the check silently stayed enabled for several rounds.
+     */
+    @SubscribeEvent
+    public void onServerStarted(ServerStartedEvent event) {
+        MinecraftServer server = event.getServer();
+        server.getGameRules().set(GameRules.PLAYER_MOVEMENT_CHECK, false, server);
+        LOGGER.info("Editor viewport: player_movement_check is now {}",
+                server.getGameRules().get(GameRules.PLAYER_MOVEMENT_CHECK));
     }
 }

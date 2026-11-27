@@ -51,12 +51,17 @@ neoForge {
             client()
             // Comma-separated list of namespaces to load gametests from. Empty = all namespaces.
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+            // Verification spike for the editor viewport: join the dev server as soon as it is up.
+            programArguments.addAll '--quickPlayMultiplayer', '127.0.0.1:25565', '--username', 'Player450'
+            gameDirectory = project.file('run')
         }
 
         server {
             server()
             programArgument '--nogui'
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+            // Own directory: the client needs its own options.txt while both run at once.
+            gameDirectory = project.file('run-server')
         }
 
         // This run config launches GameTestServer and runs all registered gametests, then exits.
