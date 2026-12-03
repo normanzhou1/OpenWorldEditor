@@ -1,4 +1,9 @@
 {
+  "openworldeditor.configuration.title": "OpenWorldEditor 配置",
+  "openworldeditor.configuration.section.openworldeditor.common.toml": "OpenWorldEditor 配置",
+  "openworldeditor.configuration.section.openworldeditor.common.toml.title": "OpenWorldEditor 配置",
+  "openworldeditor.configuration.disablePlayerMovementCheck": "关闭玩家移动速度检查",
+
   "view.openworldeditor.viewport": "视口",
   "view.openworldeditor.tools": "工具",
   "view.openworldeditor.camera": "视角",

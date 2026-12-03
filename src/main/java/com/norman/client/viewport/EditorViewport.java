@@ -191,10 +191,24 @@ public final class EditorViewport {
                 ViewportLog.event("editor closed: player pose restored to {} yaw={} pitch={}",
                         ViewportLog.pos(entryPosition.x, entryPosition.y, entryPosition.z),
                         String.format("%.1f", entryYaw), String.format("%.1f", entryPitch));
+                entryPosition = null;
             }
         }
         player.setDeltaMovement(0.0, 0.0, 0.0);
         player.fallDistance = 0.0f;
+    }
+
+    /**
+     * Clears viewport state without restoring the player pose and releases GPU resources. Used when
+     * disconnecting or switching levels so the client never teleports back to an old-world position
+     * or leaks the off-screen {@link TextureTarget}.
+     */
+    public static void resetWithoutRestore() {
+        active = false;
+        snapPending = true;
+        presentationRect = null;
+        entryPosition = null;
+        destroyTarget();
     }
 
     public static EditorCamera camera() {

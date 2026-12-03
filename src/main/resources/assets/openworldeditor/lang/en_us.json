@@ -1,15 +1,8 @@
 {
-  "itemGroup.openworldeditor": "Example Mod Tab",
-  "block.openworldeditor.example_block": "Example Block",
-  "item.openworldeditor.example_item": "Example Item",
-
   "openworldeditor.configuration.title": "OpenWorldEditor Configs",
   "openworldeditor.configuration.section.openworldeditor.common.toml": "OpenWorldEditor Configs",
   "openworldeditor.configuration.section.openworldeditor.common.toml.title": "OpenWorldEditor Configs",
-  "openworldeditor.configuration.items": "Item List",
-  "openworldeditor.configuration.logDirtBlock": "Log Dirt Block",
-  "openworldeditor.configuration.magicNumberIntroduction": "Magic Number Text",
-  "openworldeditor.configuration.magicNumber": "Magic Number",
+  "openworldeditor.configuration.disablePlayerMovementCheck": "Disable Player Movement Check",
 
   "view.openworldeditor.viewport": "Viewport",
   "view.openworldeditor.tools": "Tools",

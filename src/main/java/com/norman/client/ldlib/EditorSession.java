@@ -9,6 +9,7 @@ import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
 import com.norman.client.viewport.ViewportLog;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.resources.Identifier;
 
 /**
@@ -30,6 +31,7 @@ public final class EditorSession {
 
     private static boolean open;
     private static EditorWindow window;
+    private static ClientLevel openedLevel;
     /** True while the editor hid the HUD, i.e. it was visible when the editor opened. */
     private static boolean hidHud;
     /** GUI scale that was in effect before the editor forced its own, or {@code null} if unchanged. */
@@ -80,12 +82,14 @@ public final class EditorSession {
         }
 
         open = true;
+        openedLevel = client.level;
         EditorWindow shown = EditorWindow.show(WINDOW_ID, ViewportEditor::new);
         if (shown == null) {
             // Already hosted in a window of its own. The game-window session cannot manage that host,
             // so undo the activation instead of leaving a viewport with no screen behind it.
             ViewportLog.event("editor: already open in a separate OS window, not taking it over");
             open = false;
+            openedLevel = null;
             EditorViewport.setActive(false);
             restoreHud(client);
             restoreEditorGuiScale(client);
@@ -103,6 +107,7 @@ public final class EditorSession {
         open = false;
         EditorWindow closing = window;
         window = null;
+        openedLevel = null;
         // The player pose is restored here, before the screen goes away, so the next frame's main
         // camera is already the player again.
         EditorViewport.setPresentationRect(null);
@@ -120,13 +125,45 @@ public final class EditorSession {
     }
 
     /**
-     * Called every client tick: detects the window closing itself (title-bar X, File menu) and runs
-     * the same cleanup the toggle path runs.
+     * Cleans up client editor state on disconnect or world/dimension switch without attempting to
+     * restore the player's pose into the new/missing level, and releases the off-screen GPU target.
+     */
+    public static void onDisconnectOrLevelChange(Minecraft client) {
+        if (!open && savedGuiScale == null && !hidHud && EditorViewport.targetOrNull() == null) {
+            return;
+        }
+        open = false;
+        EditorWindow closing = window;
+        window = null;
+        openedLevel = null;
+        EditorViewport.resetWithoutRestore();
+        EditorCameraController.resetViewMode();
+        if (closing != null) {
+            closing.closeWindow();
+            scheduleEditorGuiScaleRestore(client);
+        } else {
+            restoreEditorGuiScale(client);
+        }
+        if (client.gui.screen() instanceof ModularUIScreen) {
+            client.gui.setScreen(null);
+        }
+        restoreHud(client);
+        ViewportLog.event("editor: cleaned up after disconnect or level change");
+    }
+
+    /**
+     * Called every client tick: detects disconnect/level change or the window closing itself
+     * (title-bar X, File menu) and runs the matching cleanup.
      */
     public static void tick(Minecraft client) {
+        if (open && (client.level == null || client.player == null || client.level != openedLevel)) {
+            onDisconnectOrLevelChange(client);
+            return;
+        }
         if (open && client.gui.screen() == null) {
             open = false;
             window = null;
+            openedLevel = null;
             EditorViewport.setPresentationRect(null);
             EditorViewport.setActive(false);
             EditorCameraController.resetViewMode();

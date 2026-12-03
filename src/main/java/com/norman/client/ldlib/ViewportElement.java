@@ -8,6 +8,7 @@ import com.lowdragmc.lowdraglib2.gui.ui.rendering.IGUIContext;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.FilterMode;
 import com.mojang.blaze3d.textures.GpuSampler;
+import com.norman.client.ldlib.ui.AxiomTheme;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
 import com.norman.client.viewport.ViewportBlit;
@@ -62,19 +63,24 @@ public class ViewportElement extends UIElement {
         }
         // Report the rectangle first: the viewport renderer renders for its shape, and viewRay()
         // (the mouse-to-view mapping) reads the same rectangle.
-        EditorViewport.setPresentationRect(new EditorViewport.Rect(x, y, right - x, bottom - y));
+        EditorViewport.Rect viewportRect = new EditorViewport.Rect(x, y, right - x, bottom - y);
+        EditorViewport.setPresentationRect(viewportRect);
+        EditorViewport.Presentation presentation =
+                EditorViewport.presentation(Minecraft.getInstance().getWindow(), viewportRect);
+        EditorViewport.Rect image = presentation.rect();
+        gui.graphics.fill(x, y, right, bottom, AxiomTheme.PANEL_DARK);
         var target = EditorViewport.targetOrNull();
         if (target == null) {
             // The first frame after opening: the world texture for this rectangle is one frame away.
-            gui.graphics.fill(x, y, right, bottom, 0xFF14181F);
+            gui.graphics.fill(image.x(), image.y(), image.right(), image.bottom(), 0xFF14181F);
             return;
         }
         GpuSampler sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
-        gui.graphics.fill(x, y, right, bottom, ViewportBlit.backdropColor());
+        gui.graphics.fill(image.x(), image.y(), image.right(), image.bottom(), ViewportBlit.backdropColor());
         ViewportBlit.blit(gui.graphics, target.getColorTextureView(), sampler,
-                x, y, right, bottom, 0.0f, 1.0f, 1.0f, 0.0f);
+                image.x(), image.y(), image.right(), image.bottom(), 0.0f, 1.0f, 1.0f, 0.0f);
         if (EditorCameraController.isLooking()) {
-            drawCrosshair(gui, x, y, right, bottom);
+            drawCrosshair(gui, image.x(), image.y(), image.right(), image.bottom());
         }
     }
 
