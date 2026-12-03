@@ -38,7 +38,7 @@ public final class FoundationTool implements EditorTool {
 
     private int datumY = 63;
     private boolean datumInitialized;
-    private boolean gridPinned;
+    private boolean gridVisible;
     private FoundationFillMode fillMode = FoundationFillMode.SOLID;
     private int pillarSpacing = 8;
     private boolean clearAbove = true;
@@ -74,12 +74,19 @@ public final class FoundationTool implements EditorTool {
         return datumInitialized;
     }
 
-    public boolean isGridPinned() {
-        return gridPinned;
+    public boolean isGridVisible() {
+        return gridVisible;
     }
 
-    public void toggleGridPinned() {
-        gridPinned = !gridPinned;
+    public void setGridVisible(Minecraft client, boolean visible) {
+        if (visible) {
+            ensureDatumInitialized(client);
+        }
+        gridVisible = visible;
+    }
+
+    public void toggleGridVisible(Minecraft client) {
+        setGridVisible(client, !gridVisible);
     }
 
     public FoundationFillMode fillMode() {
@@ -170,6 +177,7 @@ public final class FoundationTool implements EditorTool {
             datumY = clampY(client, (int) Math.floor(EditorViewport.camera().y()) - 4);
         }
         datumInitialized = true;
+        gridVisible = true;
     }
 
     public void setDatumY(Minecraft client, int y) {
@@ -252,7 +260,7 @@ public final class FoundationTool implements EditorTool {
     public void resetSessionState() {
         onDeactivate();
         datumInitialized = false;
-        gridPinned = false;
+        gridVisible = false;
     }
 
     /** Computes the horizontal chunk-aligned grid footprint covering the current viewport view. */

@@ -13,9 +13,11 @@ import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
 import com.norman.client.history.ClientHistoryEntry;
 import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.tool.ClientBlockPalette;
+import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
+import com.norman.openworldeditor.engine.core.blueprint.BomCalculator;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.network.protocol.ClientSelectionState;
 import com.norman.openworldeditor.network.protocol.SelectionStatePayload;
@@ -70,15 +72,34 @@ public class CameraView extends View {
 
     private final Label timeValue = valueLabel();
     private final Label weatherValue = valueLabel();
+    private final Button datumGridToggleButton = new Button();
     private final ViewCubeElement cube = new ViewCubeElement();
+
+    private PanelSection placementSection;
+    private final Label placementInfoLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 7.5f);
+    private final Button keepExistingButton = new Button();
+    private final Button pasteAirButton = new Button();
+    private final Button smartCopyButton = new Button();
+    private final Button confirmPasteButton = new Button();
+
+    private final Label clipboardStatusLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 7.5f);
+    private final Label clipboardBomLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.0f);
+    private final Button copyButton = new Button();
+    private final Button cutButton = new Button();
+    private final Button moveButton = new Button();
+    private final Button pastePreviewButton = new Button();
+    private final Button saveBlueprintButton = new Button();
+    private final Button loadBlueprintButton = new Button();
 
     private EditorCameraController.ViewMode shownMode;
     private SelectionStatePayload shownSelection;
     private BlockBox shownDragBox;
     private boolean shownLocked;
+    private boolean shownDatumVisible;
     private BlockState shownPaletteBlock;
     private boolean shownEyedropperArmed;
     private int shownHistoryVersion = -1;
+    private int shownBlueprintVersion = -1;
     private int ticks;
 
     public CameraView() {
@@ -100,7 +121,10 @@ public class CameraView extends View {
                 .flexDirection(FlexDirection.COLUMN)
                 .paddingAll(2)
                 .gapAll(2));
+        placementSection = new PanelSection(Component.literal("放置选项"), placementContent());
         stack.addChildren(
+                placementSection,
+                new PanelSection(Component.literal("剪贴板 / 蓝图"), clipboardContent()),
                 new PanelSection(Component.literal("视角"), viewContent()),
                 new PanelSection(Component.literal("相机"), cameraContent()),
                 new PanelSection(Component.literal("选择"), selectionContent()),
@@ -114,12 +138,14 @@ public class CameraView extends View {
         syncSelection(true);
         syncBlockPalette(true);
         syncHistory(true);
+        syncBlueprintUi(true);
         updateLiveInfo();
         addEventListener(UIEvents.TICK, event -> {
             syncMode();
             syncSelection(false);
             syncBlockPalette(false);
             syncHistory(false);
+            syncBlueprintUi(false);
             if (++ticks % 5 == 0) {
                 updateLiveInfo();
             }
@@ -129,6 +155,159 @@ public class CameraView extends View {
     /** Opens the searchable block dialog anchored over this view's ModularUI. */
     public void openBlockPicker() {
         BlockPickerDialog.show(getModularUI(), () -> syncBlockPalette(true));
+    }
+
+    public void openSaveBlueprintDialog() {
+        BlueprintDialog.showSaveDialog(getModularUI(), () -> syncBlueprintUi(true));
+    }
+
+    public void openLoadBlueprintDialog() {
+        BlueprintDialog.showLoadDialog(getModularUI(), () -> syncBlueprintUi(true));
+    }
+
+    private UIElement placementContent() {
+        var content = column();
+        content.layout(layout -> layout.widthPercent(100).flexDirection(FlexDirection.COLUMN).gapAll(2));
+
+        placementInfoLabel.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
+        placementInfoLabel.layout(layout -> layout.widthPercent(100));
+
+        var toggleRow = twoButtonRow(
+                configureActionButton(keepExistingButton, "保留已有:关", 49, ClientBlueprintPreview::toggleKeepExisting),
+                configureActionButton(pasteAirButton, "粘贴空气:关", 49, ClientBlueprintPreview::togglePasteAir));
+        configureActionButton(smartCopyButton, "智能防刷物:开", 100, ClientBlueprintPreview::toggleSmartCopy);
+
+        var rotRow = twoButtonRow(
+                smallButton("顺时针90° (R)", ClientBlueprintPreview::rotateCw90),
+                smallButton("逆时针 (Shift+R)", ClientBlueprintPreview::rotateCcw90));
+        var mirrorRow = twoButtonRow(
+                smallButton("X 镜像 (F)", ClientBlueprintPreview::mirrorX),
+                smallButton("Z 镜像 (Shift+F)", ClientBlueprintPreview::mirrorZ));
+        var snapBtn = smallButton("贴合地面",
+                () -> ClientBlueprintPreview.snapToGround(Minecraft.getInstance()));
+        snapBtn.layout(layout -> layout.widthPercent(100).height(13));
+
+        configureActionButton(confirmPasteButton, "确认放置 (Enter)", 100,
+                () -> ClientBlueprintPreview.confirm(Minecraft.getInstance(), false, false));
+        confirmPasteButton.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(0xFF1F6E4A))
+                .hoverTexture(AxiomTheme.fill(0xFF288D5F))
+                .pressedTexture(AxiomTheme.fill(0xFF165236)));
+
+        var copySelectRow = twoButtonRow(
+                smallButton("粘贴副本", () -> ClientBlueprintPreview.confirm(Minecraft.getInstance(), true, false)),
+                smallButton("放置并选中", () -> ClientBlueprintPreview.confirm(Minecraft.getInstance(), false, true)));
+        var cancelBtn = smallButton("取消预览 (Del)", ClientBlueprintPreview::cancel);
+        cancelBtn.layout(layout -> layout.widthPercent(100).height(13));
+
+        content.addChildren(
+                placementInfoLabel,
+                toggleRow,
+                smartCopyButton,
+                rotRow,
+                mirrorRow,
+                snapBtn,
+                confirmPasteButton,
+                copySelectRow,
+                cancelBtn);
+        return content;
+    }
+
+    private UIElement clipboardContent() {
+        var content = column();
+        content.layout(layout -> layout.widthPercent(100).flexDirection(FlexDirection.COLUMN).gapAll(2));
+
+        clipboardStatusLabel.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
+        clipboardStatusLabel.layout(layout -> layout.widthPercent(100));
+        clipboardBomLabel.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
+        clipboardBomLabel.layout(layout -> layout.widthPercent(100));
+
+        var row1 = twoButtonRow(
+                configureActionButton(copyButton, "复制 (Ctrl+C)", 49,
+                        () -> ClientBlueprintPreview.requestCopy(Minecraft.getInstance())),
+                configureActionButton(cutButton, "剪切 (Ctrl+X)", 49,
+                        () -> ClientBlueprintPreview.requestCut(Minecraft.getInstance())));
+        var row2 = twoButtonRow(
+                configureActionButton(moveButton, "移动 (Ctrl+M)", 49,
+                        () -> ClientBlueprintPreview.requestMove(Minecraft.getInstance())),
+                configureActionButton(pastePreviewButton, "粘贴 (Ctrl+V)", 49,
+                        () -> ClientBlueprintPreview.enterPastePreview(Minecraft.getInstance())));
+        var row3 = twoButtonRow(
+                configureActionButton(saveBlueprintButton, "保存 .indbp", 49, this::openSaveBlueprintDialog),
+                configureActionButton(loadBlueprintButton, "加载 .indbp", 49, this::openLoadBlueprintDialog));
+
+        content.addChildren(clipboardStatusLabel, clipboardBomLabel, row1, row2, row3);
+        return content;
+    }
+
+    private void syncBlueprintUi(boolean force) {
+        int v = ClientBlueprintPreview.uiVersion();
+        if (!force && v == shownBlueprintVersion) {
+            return;
+        }
+        shownBlueprintVersion = v;
+
+        boolean preview = ClientBlueprintPreview.isPreviewActive();
+        if (placementSection != null) {
+            placementSection.setDisplay(preview);
+        }
+        if (preview) {
+            String modeTag = ClientBlueprintPreview.isMoveMode() ? "[移动]" : "[放置]";
+            placementInfoLabel.setText(Component.literal(String.format("%s (%d,%d,%d) %d×%d×%d · %s",
+                    modeTag,
+                    ClientBlueprintPreview.originX(),
+                    ClientBlueprintPreview.originY(),
+                    ClientBlueprintPreview.originZ(),
+                    ClientBlueprintPreview.currentSizeX(),
+                    ClientBlueprintPreview.currentSizeY(),
+                    ClientBlueprintPreview.currentSizeZ(),
+                    ClientBlueprintPreview.transform().describe())));
+            keepExistingButton.setText(Component.literal(
+                    ClientBlueprintPreview.isKeepExisting() ? "保留已有:开" : "保留已有:关"));
+            pasteAirButton.setText(Component.literal(
+                    ClientBlueprintPreview.isPasteAir() ? "粘贴空气:开" : "粘贴空气:关"));
+            smartCopyButton.setText(Component.literal(
+                    ClientBlueprintPreview.isSmartCopy() ? "智能防刷物:开" : "智能防刷物:关"));
+            confirmPasteButton.setText(Component.literal(
+                    ClientBlueprintPreview.isMoveMode() ? "确认移动 (Enter)" : "确认放置 (Enter)"));
+        }
+
+        if (ClientBlueprintPreview.hasClipboard()) {
+            BomCalculator.Bom bom = ClientBlueprintPreview.clipboardBom();
+            clipboardStatusLabel.setText(Component.literal(String.format("%s · %d×%d×%d (%d 格)",
+                    ClientBlueprintPreview.clipboardName(),
+                    ClientBlueprintPreview.baseSizeX(),
+                    ClientBlueprintPreview.baseSizeY(),
+                    ClientBlueprintPreview.baseSizeZ(),
+                    bom.totalNonAirBlocks())));
+            StringBuilder bomText = new StringBuilder();
+            int limit = Math.min(3, bom.entries().size());
+            for (int i = 0; i < limit; i++) {
+                BomCalculator.Entry e = bom.entries().get(i);
+                if (i > 0) {
+                    bomText.append(" · ");
+                }
+                bomText.append(e.blockId().replace("minecraft:", "")).append("×").append(e.count());
+            }
+            clipboardBomLabel.setText(Component.literal(bomText.length() == 0 ? "（仅空气）" : bomText.toString()));
+        } else {
+            clipboardStatusLabel.setText(Component.literal("剪贴板：空"));
+            clipboardBomLabel.setText(Component.literal("框选后按 Ctrl+C 复制 / Ctrl+M 移动"));
+        }
+    }
+
+    private static UIElement twoButtonRow(Button left, Button right) {
+        var row = new UIElement();
+        row.layout(layout -> layout.widthPercent(100).flexDirection(FlexDirection.ROW).gapAll(2));
+        left.layout(layout -> layout.widthPercent(49).height(13));
+        right.layout(layout -> layout.widthPercent(49).height(13));
+        row.addChildren(left, right);
+        return row;
+    }
+
+    private static Button smallButton(String text, Runnable action) {
+        var btn = new Button();
+        return configureActionButton(btn, text, 49, action);
     }
 
     private UIElement viewContent() {
@@ -290,7 +469,7 @@ public class CameraView extends View {
         return content;
     }
 
-    private static void configureActionButton(
+    private static Button configureActionButton(
             Button button, String text, float widthPercent, Runnable action) {
         button.setText(Component.literal(text));
         button.setFocusable(false);
@@ -301,6 +480,7 @@ public class CameraView extends View {
                 .hoverTexture(AxiomTheme.fill(AxiomTheme.HEADER))
                 .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
         button.setOnClick(event -> action.run());
+        return button;
     }
 
     private void syncSelection(boolean force) {
@@ -502,7 +682,9 @@ public class CameraView extends View {
                 .flexDirection(FlexDirection.ROW)
                 .gapAll(2));
         buttons.addChildren(commandButton("白天", "time set day"), commandButton("夜晚", "time set midnight"));
-        content.addChildren(buttons);
+        configureActionButton(datumGridToggleButton, "基准平面：关", 100,
+                () -> EditorTools.FOUNDATION.toggleGridVisible(Minecraft.getInstance()));
+        content.addChildren(buttons, datumGridToggleButton);
         return content;
     }
 
@@ -570,6 +752,15 @@ public class CameraView extends View {
     }
 
     private void updateLiveInfo() {
+        boolean gridVisible = EditorTools.FOUNDATION.isGridVisible();
+        if (gridVisible != shownDatumVisible) {
+            shownDatumVisible = gridVisible;
+            datumGridToggleButton.setText(Component.literal(gridVisible ? "基准平面：开" : "基准平面：关"));
+            datumGridToggleButton.buttonStyle(style -> style
+                    .baseTexture(AxiomTheme.fill(gridVisible ? 0xFF1F6E4A : AxiomTheme.CELL))
+                    .hoverTexture(AxiomTheme.fill(gridVisible ? 0xFF288D5F : AxiomTheme.HEADER))
+                    .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
+        }
         var camera = EditorViewport.camera();
         posX.setText(Component.literal(String.format("X %.1f", camera.x())));
         posZ.setText(Component.literal(String.format("Z %.1f", camera.z())));

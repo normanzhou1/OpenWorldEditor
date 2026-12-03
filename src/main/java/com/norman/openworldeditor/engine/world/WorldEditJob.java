@@ -1,5 +1,6 @@
 package com.norman.openworldeditor.engine.world;
 
+import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
 import com.norman.openworldeditor.engine.core.world.ExecutionContext;
@@ -59,11 +60,19 @@ public final class WorldEditJob {
             TerrainPlanarizer.BlockClassifier<BlockState> classifier) {
     }
 
+    private record PasteSpec(
+            PalettedVolume<BlockState, CompoundTag> pasteVolume,
+            BlockBox clearSourceBox,
+            boolean pasteAir,
+            boolean keepExisting) {
+    }
+
     private final ExecutionContext context;
     private final ServerLevel level;
     private final BlockBox rawBox;
     private final BlockState fillTargetState;
     private final PlanarizeSpec planarizeSpec;
+    private final PasteSpec pasteSpec;
     private final BlockEditRecord replayRecord;
     private final boolean undo;
     private String resultSummary;
@@ -71,17 +80,21 @@ public final class WorldEditJob {
 
     private Phase phase = Phase.PRE_FLIGHT;
     private BlockBox box;
+    private BlockBox clearSourceBox;
     private PalettedVolume<BlockState, CompoundTag> beforeVolume;
     private PalettedVolume<BlockState, CompoundTag> afterVolume;
+    private PalettedVolume<BlockState, CompoundTag> sourceBeforeVolume;
     private PalettedVolume<BlockState, CompoundTag> sourceVolume;
 
     private final Set<ChunkPos> ticketChunks = new LinkedHashSet<>();
     private final List<BlockPos> writeOrder = new ArrayList<>();
+    private final List<BlockPos> sourceWriteOrder = new ArrayList<>();
     private final List<BlockPos> lifecyclePositions = new ArrayList<>();
     private final List<BlockPos> boundaryShellPositions = new ArrayList<>();
     private final BlockPos.MutableBlockPos scratchPos = new BlockPos.MutableBlockPos();
 
     private int cursor;
+    private int sourceCursor;
     private int affectedBlocks;
     private int testFailAtPhaseACursor = -1;
     private boolean ticketsAcquired;
@@ -93,6 +106,7 @@ public final class WorldEditJob {
             BlockBox rawBox,
             BlockState fillTargetState,
             PlanarizeSpec planarizeSpec,
+            PasteSpec pasteSpec,
             BlockEditRecord replayRecord,
             boolean undo,
             String summary,
@@ -102,6 +116,7 @@ public final class WorldEditJob {
         this.rawBox = rawBox;
         this.fillTargetState = fillTargetState;
         this.planarizeSpec = planarizeSpec;
+        this.pasteSpec = pasteSpec;
         this.replayRecord = replayRecord;
         this.undo = undo;
         this.resultSummary = summary;
@@ -115,7 +130,7 @@ public final class WorldEditJob {
             BlockState targetState,
             String summary,
             CompletionListener listener) {
-        return new WorldEditJob(context, level, rawBox, targetState, null, null, false, summary, listener);
+        return new WorldEditJob(context, level, rawBox, targetState, null, null, null, false, summary, listener);
     }
 
     public static WorldEditJob forPlanarize(
@@ -133,6 +148,37 @@ public final class WorldEditJob {
                 null,
                 new PlanarizeSpec(foundationState, options, TerrainBlockClassifier.INSTANCE),
                 null,
+                null,
+                false,
+                summary,
+                listener);
+    }
+
+    public static WorldEditJob forPasteOrMove(
+            ExecutionContext context,
+            ServerLevel level,
+            BlockPos destOrigin,
+            PalettedVolume<BlockState, CompoundTag> pasteVolume,
+            BlockBox clearSourceBox,
+            boolean pasteAir,
+            boolean keepExisting,
+            String summary,
+            CompletionListener listener) {
+        BlockBox destRaw = new BlockBox(
+                destOrigin.getX(),
+                destOrigin.getY(),
+                destOrigin.getZ(),
+                destOrigin.getX() + pasteVolume.sizeX() - 1,
+                destOrigin.getY() + pasteVolume.sizeY() - 1,
+                destOrigin.getZ() + pasteVolume.sizeZ() - 1);
+        return new WorldEditJob(
+                context,
+                level,
+                destRaw,
+                null,
+                null,
+                new PasteSpec(pasteVolume, clearSourceBox, pasteAir, keepExisting),
+                null,
                 false,
                 summary,
                 listener);
@@ -144,7 +190,77 @@ public final class WorldEditJob {
             BlockEditRecord record,
             boolean undo,
             CompletionListener listener) {
-        return new WorldEditJob(context, level, record.box(), null, null, record, undo, record.summary(), listener);
+        return new WorldEditJob(context, level, record.box(), null, null, null, record, undo, record.summary(), listener);
+    }
+
+    /** Captures a region into a sanitized {@link PalettedVolume} using temporary chunk tickets. */
+    public static PalettedVolume<BlockState, CompoundTag> captureSelection(
+            ServerLevel level, BlockBox rawBox, CopyStrategy strategy) {
+        int clampedMinY = Math.max(level.getMinY(), rawBox.minY());
+        int clampedMaxY = Math.min(level.getMaxY(), rawBox.maxY());
+        BlockBox box = new BlockBox(
+                rawBox.minX(), clampedMinY, rawBox.minZ(),
+                rawBox.maxX(), clampedMaxY, rawBox.maxZ());
+        PalettedVolume<BlockState, CompoundTag> volume = PalettedVolume.empty(
+                box.sizeX(), box.sizeY(), box.sizeZ(), Blocks.AIR.defaultBlockState());
+
+        ServerChunkCache chunkSource = level.getChunkSource();
+        var registries = level.registryAccess();
+        Set<ChunkPos> tickets = new LinkedHashSet<>();
+        int minCX = Math.floorDiv(box.minX(), 16);
+        int maxCX = Math.floorDiv(box.maxX(), 16);
+        int minCZ = Math.floorDiv(box.minZ(), 16);
+        int maxCZ = Math.floorDiv(box.maxZ(), 16);
+        try {
+            for (int cz = minCZ; cz <= maxCZ; cz++) {
+                for (int cx = minCX; cx <= maxCX; cx++) {
+                    ChunkPos cp = new ChunkPos(cx, cz);
+                    tickets.add(cp);
+                    chunkSource.addTicketWithRadius(TicketType.PLAYER_LOADING, cp, 0);
+                }
+            }
+            for (ChunkPos cp : tickets) {
+                LevelChunk chunk = (LevelChunk) chunkSource.getChunk(cp.x(), cp.z(), ChunkStatus.FULL, true);
+                if (chunk == null) {
+                    throw new IllegalStateException("Missing FULL chunk during capture");
+                }
+                int xStart = Math.max(box.minX(), cp.x() * 16);
+                int xEnd = Math.min(box.maxX(), cp.x() * 16 + 15);
+                int zStart = Math.max(box.minZ(), cp.z() * 16);
+                int zEnd = Math.min(box.maxZ(), cp.z() * 16 + 15);
+                BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+                for (int y = box.minY(); y <= box.maxY(); y++) {
+                    int ly = y - box.minY();
+                    for (int z = zStart; z <= zEnd; z++) {
+                        int lz = z - box.minZ();
+                        for (int x = xStart; x <= xEnd; x++) {
+                            pos.set(x, y, z);
+                            BlockState state = chunk.getBlockState(pos);
+                            if (state.isAir()) {
+                                continue;
+                            }
+                            int lx = x - box.minX();
+                            volume.set(lx, ly, lz, state);
+                            if (state.hasBlockEntity()) {
+                                BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
+                                if (be != null) {
+                                    CompoundTag tag = NbtSanitizer.sanitize(
+                                            be.saveWithFullMetadata(registries), strategy);
+                                    if (tag != null) {
+                                        volume.putBlockEntity(lx, ly, lz, tag);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            for (ChunkPos cp : tickets) {
+                chunkSource.removeTicketWithRadius(TicketType.PLAYER_LOADING, cp, 0);
+            }
+        }
+        return volume;
     }
 
     /** Test-only fault injection hook causing an exception during Phase A at {@code failCursor}. */
@@ -227,17 +343,23 @@ public final class WorldEditJob {
                 rawBox.minX(), clampedMinY, rawBox.minZ(),
                 rawBox.maxX(), clampedMaxY, rawBox.maxZ());
 
-        int minChunkX = Math.floorDiv(box.minX() - 1, 16);
-        int maxChunkX = Math.floorDiv(box.maxX() + 1, 16);
-        int minChunkZ = Math.floorDiv(box.minZ() - 1, 16);
-        int maxChunkZ = Math.floorDiv(box.maxZ() + 1, 16);
-        ServerChunkCache chunkSource = level.getChunkSource();
-        for (int cz = minChunkZ; cz <= maxChunkZ; cz++) {
-            for (int cx = minChunkX; cx <= maxChunkX; cx++) {
-                ChunkPos cp = new ChunkPos(cx, cz);
-                ticketChunks.add(cp);
-                chunkSource.addTicketWithRadius(TicketType.PLAYER_LOADING, cp, 0);
+        BlockBox rawSourceBox = replayRecord != null
+                ? replayRecord.clearSourceBox()
+                : (pasteSpec != null ? pasteSpec.clearSourceBox() : null);
+        if (rawSourceBox != null) {
+            int sMinY = Math.max(level.getMinY(), rawSourceBox.minY());
+            int sMaxY = Math.min(level.getMaxY(), rawSourceBox.maxY());
+            if (sMinY <= sMaxY) {
+                this.clearSourceBox = new BlockBox(
+                        rawSourceBox.minX(), sMinY, rawSourceBox.minZ(),
+                        rawSourceBox.maxX(), sMaxY, rawSourceBox.maxZ());
             }
+        }
+
+        ServerChunkCache chunkSource = level.getChunkSource();
+        acquireBoxTickets(chunkSource, box);
+        if (clearSourceBox != null) {
+            acquireBoxTickets(chunkSource, clearSourceBox);
         }
         ticketsAcquired = true;
 
@@ -247,36 +369,27 @@ public final class WorldEditJob {
             }
         }
 
-        // Chunk-aligned scan order keeps chunk lookups warm during snapshot and Phase A writes.
-        int boxMinCX = Math.floorDiv(box.minX(), 16);
-        int boxMaxCX = Math.floorDiv(box.maxX(), 16);
-        int boxMinCZ = Math.floorDiv(box.minZ(), 16);
-        int boxMaxCZ = Math.floorDiv(box.maxZ(), 16);
-        for (int cz = boxMinCZ; cz <= boxMaxCZ; cz++) {
-            int zStart = Math.max(box.minZ(), cz * 16);
-            int zEnd = Math.min(box.maxZ(), cz * 16 + 15);
-            for (int cx = boxMinCX; cx <= boxMaxCX; cx++) {
-                int xStart = Math.max(box.minX(), cx * 16);
-                int xEnd = Math.min(box.maxX(), cx * 16 + 15);
-                for (int y = box.minY(); y <= box.maxY(); y++) {
-                    for (int z = zStart; z <= zEnd; z++) {
-                        for (int x = xStart; x <= xEnd; x++) {
-                            writeOrder.add(new BlockPos(x, y, z));
-                        }
-                    }
-                }
-            }
+        appendChunkAlignedOrder(box, writeOrder);
+        if (clearSourceBox != null) {
+            appendChunkAlignedOrder(clearSourceBox, sourceWriteOrder);
         }
 
         cursor = 0;
+        sourceCursor = 0;
         if (replayRecord != null) {
             beforeVolume = replayRecord.beforeVolume();
             afterVolume = replayRecord.afterVolume();
+            sourceBeforeVolume = replayRecord.sourceBeforeVolume();
             sourceVolume = undo ? beforeVolume : afterVolume;
             phase = Phase.PHASE_A_SILENT_WRITE;
-        } else if (planarizeSpec != null) {
+        } else if (planarizeSpec != null || pasteSpec != null) {
             beforeVolume = PalettedVolume.empty(
                     box.sizeX(), box.sizeY(), box.sizeZ(), Blocks.AIR.defaultBlockState());
+            if (clearSourceBox != null) {
+                sourceBeforeVolume = PalettedVolume.empty(
+                        clearSourceBox.sizeX(), clearSourceBox.sizeY(), clearSourceBox.sizeZ(),
+                        Blocks.AIR.defaultBlockState());
+            }
             afterVolume = null;
             sourceVolume = null;
             phase = Phase.SNAPSHOT;
@@ -290,27 +403,62 @@ public final class WorldEditJob {
         }
     }
 
+    private void acquireBoxTickets(ServerChunkCache chunkSource, BlockBox targetBox) {
+        int minChunkX = Math.floorDiv(targetBox.minX() - 1, 16);
+        int maxChunkX = Math.floorDiv(targetBox.maxX() + 1, 16);
+        int minChunkZ = Math.floorDiv(targetBox.minZ() - 1, 16);
+        int maxChunkZ = Math.floorDiv(targetBox.maxZ() + 1, 16);
+        for (int cz = minChunkZ; cz <= maxChunkZ; cz++) {
+            for (int cx = minChunkX; cx <= maxChunkX; cx++) {
+                ChunkPos cp = new ChunkPos(cx, cz);
+                if (ticketChunks.add(cp)) {
+                    chunkSource.addTicketWithRadius(TicketType.PLAYER_LOADING, cp, 0);
+                }
+            }
+        }
+    }
+
+    private static void appendChunkAlignedOrder(BlockBox targetBox, List<BlockPos> out) {
+        int boxMinCX = Math.floorDiv(targetBox.minX(), 16);
+        int boxMaxCX = Math.floorDiv(targetBox.maxX(), 16);
+        int boxMinCZ = Math.floorDiv(targetBox.minZ(), 16);
+        int boxMaxCZ = Math.floorDiv(targetBox.maxZ(), 16);
+        for (int cz = boxMinCZ; cz <= boxMaxCZ; cz++) {
+            int zStart = Math.max(targetBox.minZ(), cz * 16);
+            int zEnd = Math.min(targetBox.maxZ(), cz * 16 + 15);
+            for (int cx = boxMinCX; cx <= boxMaxCX; cx++) {
+                int xStart = Math.max(targetBox.minX(), cx * 16);
+                int xEnd = Math.min(targetBox.maxX(), cx * 16 + 15);
+                for (int y = targetBox.minY(); y <= targetBox.maxY(); y++) {
+                    for (int z = zStart; z <= zEnd; z++) {
+                        for (int x = xStart; x <= xEnd; x++) {
+                            out.add(new BlockPos(x, y, z));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private boolean runSnapshotSlice(long deadlineNanos) {
         var registries = level.registryAccess();
         ServerChunkCache chunkSource = level.getChunkSource();
         int total = writeOrder.size();
         while (cursor < total) {
-            BlockPos pos = writeOrder.get(cursor);
-            LevelChunk chunk = getLoadedChunk(chunkSource, pos.getX() >> 4, pos.getZ() >> 4);
-            BlockState oldState = chunk.getBlockState(pos);
-            int lx = pos.getX() - box.minX();
-            int ly = pos.getY() - box.minY();
-            int lz = pos.getZ() - box.minZ();
-            beforeVolume.set(lx, ly, lz, oldState);
-            if (oldState.hasBlockEntity()) {
-                BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
-                if (be != null) {
-                    beforeVolume.putBlockEntity(lx, ly, lz, be.saveWithFullMetadata(registries));
-                }
-            }
+            captureCell(chunkSource, registries, writeOrder.get(cursor), box, beforeVolume);
             cursor++;
             if ((cursor & 255) == 0 && System.nanoTime() >= deadlineNanos) {
                 return false;
+            }
+        }
+        if (clearSourceBox != null && sourceBeforeVolume != null) {
+            int srcTotal = sourceWriteOrder.size();
+            while (sourceCursor < srcTotal) {
+                captureCell(chunkSource, registries, sourceWriteOrder.get(sourceCursor), clearSourceBox, sourceBeforeVolume);
+                sourceCursor++;
+                if ((sourceCursor & 255) == 0 && System.nanoTime() >= deadlineNanos) {
+                    return false;
+                }
             }
         }
         if (planarizeSpec != null) {
@@ -327,78 +475,102 @@ public final class WorldEditJob {
                     + " / 填 " + plan.filledBlocks()
                     + (plan.skippedProtectedBlocks() > 0 ? " / 保护 " + plan.skippedProtectedBlocks() : "")
                     + "）";
+        } else if (pasteSpec != null) {
+            afterVolume = composePasteAfterVolume();
+            sourceVolume = afterVolume;
         }
         cursor = 0;
+        sourceCursor = 0;
         phase = Phase.PHASE_A_SILENT_WRITE;
         return true;
     }
 
+    private void captureCell(
+            ServerChunkCache chunkSource,
+            net.minecraft.core.HolderLookup.Provider registries,
+            BlockPos pos,
+            BlockBox targetBox,
+            PalettedVolume<BlockState, CompoundTag> destVolume) {
+        LevelChunk chunk = getLoadedChunk(chunkSource, pos.getX() >> 4, pos.getZ() >> 4);
+        BlockState oldState = chunk.getBlockState(pos);
+        int lx = pos.getX() - targetBox.minX();
+        int ly = pos.getY() - targetBox.minY();
+        int lz = pos.getZ() - targetBox.minZ();
+        destVolume.set(lx, ly, lz, oldState);
+        if (oldState.hasBlockEntity()) {
+            BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
+            if (be != null) {
+                destVolume.putBlockEntity(lx, ly, lz, be.saveWithFullMetadata(registries));
+            }
+        }
+    }
+
+    private PalettedVolume<BlockState, CompoundTag> composePasteAfterVolume() {
+        PalettedVolume<BlockState, CompoundTag> out = beforeVolume.copy();
+        PalettedVolume<BlockState, CompoundTag> src = pasteSpec.pasteVolume();
+        int yOffset = box.minY() - rawBox.minY();
+        for (int ly = 0; ly < box.sizeY(); ly++) {
+            int wy = box.minY() + ly;
+            int ry = ly + yOffset;
+            for (int lz = 0; lz < box.sizeZ(); lz++) {
+                int wz = box.minZ() + lz;
+                for (int lx = 0; lx < box.sizeX(); lx++) {
+                    int wx = box.minX() + lx;
+                    boolean inClearedSource = clearSourceBox != null && clearSourceBox.contains(wx, wy, wz);
+                    BlockState existing = inClearedSource
+                            ? Blocks.AIR.defaultBlockState()
+                            : beforeVolume.get(lx, ly, lz);
+                    BlockState pasteState = src.get(lx, ry, lz);
+                    CompoundTag pasteTag = src.blockEntity(lx, ry, lz);
+
+                    if (!pasteSpec.pasteAir() && pasteState.isAir()) {
+                        if (inClearedSource) {
+                            out.set(lx, ly, lz, Blocks.AIR.defaultBlockState());
+                            out.removeBlockEntity(lx, ly, lz);
+                        }
+                        continue;
+                    }
+                    if (pasteSpec.keepExisting() && !inClearedSource && !existing.isAir()) {
+                        continue;
+                    }
+                    out.set(lx, ly, lz, pasteState);
+                    if (pasteTag != null && pasteState.hasBlockEntity()) {
+                        out.putBlockEntity(lx, ly, lz, pasteTag.copy());
+                    } else {
+                        out.removeBlockEntity(lx, ly, lz);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     private boolean runPhaseASlice(long deadlineNanos) {
-        int total = writeOrder.size();
         boolean[] slicedOut = {false};
+        boolean clearSourceFirst = clearSourceBox != null && !undo;
+        boolean restoreSourceAfter = clearSourceBox != null && undo;
+
         EditorTransactionContext.runSilent(() -> {
             ServerChunkCache chunkSource = level.getChunkSource();
             var registries = level.registryAccess();
-            while (cursor < total) {
-                if (testFailAtPhaseACursor >= 0 && cursor == testFailAtPhaseACursor) {
-                    throw new IllegalStateException("Injected 2PC test failure at cursor " + cursor);
+
+            if (clearSourceFirst && sourceCursor < sourceWriteOrder.size()) {
+                if (!clearSourceRange(chunkSource, deadlineNanos)) {
+                    slicedOut[0] = true;
+                    return;
                 }
-                BlockPos pos = writeOrder.get(cursor);
-                int lx = pos.getX() - box.minX();
-                int ly = pos.getY() - box.minY();
-                int lz = pos.getZ() - box.minZ();
+            }
 
-                BlockState targetState;
-                CompoundTag targetBeTag;
-                if (replayRecord != null && !rawBox.equals(box)) {
-                    int rx = pos.getX() - rawBox.minX();
-                    int ry = pos.getY() - rawBox.minY();
-                    int rz = pos.getZ() - rawBox.minZ();
-                    targetState = sourceVolume.get(rx, ry, rz);
-                    targetBeTag = sourceVolume.blockEntity(rx, ry, rz);
-                } else {
-                    targetState = sourceVolume.get(lx, ly, lz);
-                    targetBeTag = sourceVolume.blockEntity(lx, ly, lz);
+            if (cursor < writeOrder.size()) {
+                if (!writePrimaryRange(chunkSource, registries, deadlineNanos)) {
+                    slicedOut[0] = true;
+                    return;
                 }
+            }
 
-                LevelChunk chunk = getLoadedChunk(chunkSource, pos.getX() >> 4, pos.getZ() >> 4);
-                BlockState oldState = chunk.getBlockState(pos);
-                boolean hasOldBe = oldState.hasBlockEntity();
-                boolean changed;
-                if (planarizeSpec != null) {
-                    CompoundTag oldBeTag = beforeVolume.blockEntity(lx, ly, lz);
-                    changed = oldState != targetState || !Objects.equals(oldBeTag, targetBeTag);
-                } else {
-                    changed = oldState != targetState || hasOldBe || targetBeTag != null;
-                }
-
-                if (changed) {
-                    if (hasOldBe) {
-                        chunk.removeBlockEntity(pos);
-                    }
-                    chunk.setBlockState(pos, targetState, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
-                    if (targetBeTag != null && targetState.hasBlockEntity()) {
-                        BlockEntity restored = BlockEntity.loadStatic(
-                                pos, targetState, targetBeTag.copy(), registries);
-                        if (restored != null) {
-                            chunk.addAndRegisterBlockEntity(restored);
-                            restored.setChanged();
-                        }
-                    }
-                    chunkSource.blockChanged(pos);
-                    affectedBlocks++;
-
-                    if (BlockWriteClassifier.isLifecycleBlock(oldState)
-                            || BlockWriteClassifier.isLifecycleBlock(targetState)
-                            || targetBeTag != null) {
-                        lifecyclePositions.add(pos);
-                    }
-                } else if (BlockWriteClassifier.isLifecycleBlock(targetState)) {
-                    lifecyclePositions.add(pos);
-                }
-
-                cursor++;
-                if ((cursor & 255) == 0 && System.nanoTime() >= deadlineNanos) {
+            if (restoreSourceAfter && sourceCursor < sourceWriteOrder.size()) {
+                if (!restoreVolumeSlice(chunkSource, registries, sourceWriteOrder,
+                        clearSourceBox, sourceBeforeVolume, true, deadlineNanos)) {
                     slicedOut[0] = true;
                     return;
                 }
@@ -409,8 +581,171 @@ public final class WorldEditJob {
         }
         preparePhaseBShell();
         cursor = 0;
+        sourceCursor = 0;
         phase = Phase.PHASE_B_ACTIVATE;
         return true;
+    }
+
+    private boolean clearSourceRange(ServerChunkCache chunkSource, long deadlineNanos) {
+        int total = sourceWriteOrder.size();
+        BlockState air = Blocks.AIR.defaultBlockState();
+        while (sourceCursor < total) {
+            BlockPos pos = sourceWriteOrder.get(sourceCursor);
+            LevelChunk chunk = getLoadedChunk(chunkSource, pos.getX() >> 4, pos.getZ() >> 4);
+            BlockState oldState = chunk.getBlockState(pos);
+            if (!oldState.isAir() || oldState.hasBlockEntity()) {
+                if (oldState.hasBlockEntity()) {
+                    chunk.removeBlockEntity(pos);
+                }
+                chunk.setBlockState(pos, air, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+                chunkSource.blockChanged(pos);
+                affectedBlocks++;
+                if (BlockWriteClassifier.isLifecycleBlock(oldState)) {
+                    lifecyclePositions.add(pos);
+                }
+            }
+            sourceCursor++;
+            if ((sourceCursor & 255) == 0 && System.nanoTime() >= deadlineNanos) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean writePrimaryRange(
+            ServerChunkCache chunkSource,
+            net.minecraft.core.HolderLookup.Provider registries,
+            long deadlineNanos) {
+        int total = writeOrder.size();
+        while (cursor < total) {
+            if (testFailAtPhaseACursor >= 0 && cursor == testFailAtPhaseACursor) {
+                throw new IllegalStateException("Injected 2PC test failure at cursor " + cursor);
+            }
+            BlockPos pos = writeOrder.get(cursor);
+            int lx = pos.getX() - box.minX();
+            int ly = pos.getY() - box.minY();
+            int lz = pos.getZ() - box.minZ();
+
+            BlockState targetState;
+            CompoundTag targetBeTag;
+            if (replayRecord != null && !rawBox.equals(box)) {
+                int rx = pos.getX() - rawBox.minX();
+                int ry = pos.getY() - rawBox.minY();
+                int rz = pos.getZ() - rawBox.minZ();
+                targetState = sourceVolume.get(rx, ry, rz);
+                targetBeTag = sourceVolume.blockEntity(rx, ry, rz);
+            } else {
+                targetState = sourceVolume.get(lx, ly, lz);
+                targetBeTag = sourceVolume.blockEntity(lx, ly, lz);
+            }
+
+            LevelChunk chunk = getLoadedChunk(chunkSource, pos.getX() >> 4, pos.getZ() >> 4);
+            BlockState oldState = chunk.getBlockState(pos);
+            boolean hasOldBe = oldState.hasBlockEntity();
+            boolean inClearedSource = clearSourceBox != null
+                    && clearSourceBox.contains(pos.getX(), pos.getY(), pos.getZ());
+            boolean changed;
+            if (planarizeSpec != null) {
+                CompoundTag oldBeTag = beforeVolume.blockEntity(lx, ly, lz);
+                changed = oldState != targetState || !Objects.equals(oldBeTag, targetBeTag);
+            } else if (pasteSpec != null || (replayRecord != null && replayRecord.sourceBeforeVolume() != null)) {
+                CompoundTag oldBeTag = (!undo && inClearedSource)
+                        ? null
+                        : (undo ? afterVolume.blockEntity(lx, ly, lz) : beforeVolume.blockEntity(lx, ly, lz));
+                changed = oldState != targetState || !Objects.equals(oldBeTag, targetBeTag);
+            } else {
+                changed = oldState != targetState || hasOldBe || targetBeTag != null;
+            }
+
+            if (changed) {
+                if (hasOldBe) {
+                    chunk.removeBlockEntity(pos);
+                }
+                chunk.setBlockState(pos, targetState, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+                if (targetBeTag != null && targetState.hasBlockEntity()) {
+                    BlockEntity restored = BlockEntity.loadStatic(
+                            pos, targetState, targetBeTag.copy(), registries);
+                    if (restored != null) {
+                        chunk.addAndRegisterBlockEntity(restored);
+                        restored.setChanged();
+                    }
+                }
+                chunkSource.blockChanged(pos);
+                affectedBlocks++;
+
+                if (BlockWriteClassifier.isLifecycleBlock(oldState)
+                        || BlockWriteClassifier.isLifecycleBlock(targetState)
+                        || targetBeTag != null) {
+                    lifecyclePositions.add(pos);
+                }
+            } else if (BlockWriteClassifier.isLifecycleBlock(targetState)) {
+                lifecyclePositions.add(pos);
+            }
+
+            cursor++;
+            if ((cursor & 255) == 0 && System.nanoTime() >= deadlineNanos) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean restoreVolumeSlice(
+            ServerChunkCache chunkSource,
+            net.minecraft.core.HolderLookup.Provider registries,
+            List<BlockPos> order,
+            BlockBox regionBox,
+            PalettedVolume<BlockState, CompoundTag> snapshot,
+            boolean trackSourceCursor,
+            long deadlineNanos) {
+        int total = order.size();
+        int idx = trackSourceCursor ? sourceCursor : 0;
+        while (idx < total) {
+            BlockPos pos = order.get(idx);
+            writeSnapshotCell(chunkSource, registries, pos, regionBox, snapshot, true);
+            idx++;
+            if (trackSourceCursor) {
+                sourceCursor = idx;
+            }
+            if ((idx & 255) == 0 && System.nanoTime() >= deadlineNanos) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void writeSnapshotCell(
+            ServerChunkCache chunkSource,
+            net.minecraft.core.HolderLookup.Provider registries,
+            BlockPos pos,
+            BlockBox regionBox,
+            PalettedVolume<BlockState, CompoundTag> snapshot,
+            boolean collectLifecycle) {
+        int lx = pos.getX() - regionBox.minX();
+        int ly = pos.getY() - regionBox.minY();
+        int lz = pos.getZ() - regionBox.minZ();
+        BlockState oldState = snapshot.get(lx, ly, lz);
+        CompoundTag oldTag = snapshot.blockEntity(lx, ly, lz);
+        LevelChunk chunk = getLoadedChunk(chunkSource, pos.getX() >> 4, pos.getZ() >> 4);
+        BlockState liveState = chunk.getBlockState(pos);
+        if (liveState.hasBlockEntity()) {
+            chunk.removeBlockEntity(pos);
+        }
+        chunk.setBlockState(pos, oldState, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+        if (oldTag != null && oldState.hasBlockEntity()) {
+            BlockEntity restored = BlockEntity.loadStatic(pos, oldState, oldTag.copy(), registries);
+            if (restored != null) {
+                chunk.addAndRegisterBlockEntity(restored);
+                restored.setChanged();
+            }
+        }
+        chunkSource.blockChanged(pos);
+        if (collectLifecycle) {
+            affectedBlocks++;
+            if (BlockWriteClassifier.isLifecycleBlock(oldState) || oldTag != null) {
+                lifecyclePositions.add(pos);
+            }
+        }
     }
 
     private void preparePhaseBShell() {
@@ -418,36 +753,44 @@ public final class WorldEditJob {
         for (BlockPos pos : lifecyclePositions) {
             for (Direction dir : DIRECTIONS) {
                 BlockPos nb = pos.relative(dir);
-                if (!box.contains(nb.getX(), nb.getY(), nb.getZ()) && !level.isOutsideBuildHeight(nb)) {
+                boolean insideDest = box.contains(nb.getX(), nb.getY(), nb.getZ());
+                boolean insideSrc = clearSourceBox != null && clearSourceBox.contains(nb.getX(), nb.getY(), nb.getZ());
+                if (!insideDest && !insideSrc && !level.isOutsideBuildHeight(nb)) {
                     shell.add(nb);
                 }
             }
         }
-        // Always include the outer 1-block boundary shell around the whole box when anything changed or connected.
+        // Always include the outer 1-block boundary shell around affected boxes when anything changed or connected.
         if (affectedBlocks > 0 || !lifecyclePositions.isEmpty()) {
-            // Boundary pass along all 6 faces so neighboring fences/wires/pipes reconnect cleanly.
-            int minX = box.minX(), minY = box.minY(), minZ = box.minZ();
-            int maxX = box.maxX(), maxY = box.maxY(), maxZ = box.maxZ();
-            for (int y = minY; y <= maxY; y++) {
-                for (int z = minZ; z <= maxZ; z++) {
-                    addIfInHeight(shell, minX - 1, y, z);
-                    addIfInHeight(shell, maxX + 1, y, z);
-                }
-            }
-            for (int y = minY; y <= maxY; y++) {
-                for (int x = minX; x <= maxX; x++) {
-                    addIfInHeight(shell, x, y, minZ - 1);
-                    addIfInHeight(shell, x, y, maxZ + 1);
-                }
-            }
-            for (int z = minZ; z <= maxZ; z++) {
-                for (int x = minX; x <= maxX; x++) {
-                    addIfInHeight(shell, x, minY - 1, z);
-                    addIfInHeight(shell, x, maxY + 1, z);
-                }
+            addBoxOuterShell(shell, box);
+            if (clearSourceBox != null) {
+                addBoxOuterShell(shell, clearSourceBox);
             }
         }
         boundaryShellPositions.addAll(shell);
+    }
+
+    private void addBoxOuterShell(Set<BlockPos> shell, BlockBox targetBox) {
+        int minX = targetBox.minX(), minY = targetBox.minY(), minZ = targetBox.minZ();
+        int maxX = targetBox.maxX(), maxY = targetBox.maxY(), maxZ = targetBox.maxZ();
+        for (int y = minY; y <= maxY; y++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                addIfInHeight(shell, minX - 1, y, z);
+                addIfInHeight(shell, maxX + 1, y, z);
+            }
+        }
+        for (int y = minY; y <= maxY; y++) {
+            for (int x = minX; x <= maxX; x++) {
+                addIfInHeight(shell, x, y, minZ - 1);
+                addIfInHeight(shell, x, y, maxZ + 1);
+            }
+        }
+        for (int z = minZ; z <= maxZ; z++) {
+            for (int x = minX; x <= maxX; x++) {
+                addIfInHeight(shell, x, minY - 1, z);
+                addIfInHeight(shell, x, maxY + 1, z);
+            }
+        }
     }
 
     private void addIfInHeight(Set<BlockPos> shell, int x, int y, int z) {
@@ -564,13 +907,15 @@ public final class WorldEditJob {
         long bytes = 0L;
         if (replayRecord == null && beforeVolume != null && afterVolume != null) {
             txId = ServerHistoryStore.nextTxId();
-            bytes = BlockEditRecord.estimateBytes(beforeVolume, afterVolume);
+            bytes = BlockEditRecord.estimateBytes(beforeVolume, afterVolume, sourceBeforeVolume);
             BlockEditRecord record = new BlockEditRecord(
                     txId,
                     level.dimension().identifier().toString(),
                     box,
                     beforeVolume,
                     afterVolume,
+                    clearSourceBox,
+                    sourceBeforeVolume,
                     resultSummary,
                     bytes);
             ServerHistoryStore.put(context.playerId(), record);
@@ -592,25 +937,15 @@ public final class WorldEditJob {
                 var registries = level.registryAccess();
                 int limit = Math.min(cursor, writeOrder.size());
                 for (int i = limit - 1; i >= 0; i--) {
-                    BlockPos pos = writeOrder.get(i);
-                    int lx = pos.getX() - box.minX();
-                    int ly = pos.getY() - box.minY();
-                    int lz = pos.getZ() - box.minZ();
-                    BlockState oldState = beforeVolume.get(lx, ly, lz);
-                    CompoundTag oldTag = beforeVolume.blockEntity(lx, ly, lz);
-                    LevelChunk chunk = getLoadedChunk(chunkSource, pos.getX() >> 4, pos.getZ() >> 4);
-                    if (chunk.getBlockState(pos).hasBlockEntity()) {
-                        chunk.removeBlockEntity(pos);
+                    writeSnapshotCell(chunkSource, registries, writeOrder.get(i), box, beforeVolume, false);
+                }
+                if (clearSourceBox != null && sourceBeforeVolume != null) {
+                    int srcLimit = Math.min(sourceCursor, sourceWriteOrder.size());
+                    for (int i = srcLimit - 1; i >= 0; i--) {
+                        writeSnapshotCell(
+                                chunkSource, registries, sourceWriteOrder.get(i),
+                                clearSourceBox, sourceBeforeVolume, false);
                     }
-                    chunk.setBlockState(pos, oldState, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
-                    if (oldTag != null && oldState.hasBlockEntity()) {
-                        BlockEntity restored = BlockEntity.loadStatic(pos, oldState, oldTag.copy(), registries);
-                        if (restored != null) {
-                            chunk.addAndRegisterBlockEntity(restored);
-                            restored.setChanged();
-                        }
-                    }
-                    chunkSource.blockChanged(pos);
                 }
             });
         } finally {

@@ -13,14 +13,19 @@ import com.lowdragmc.lowdraglib2.gui.ui.elements.ScrollerView;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.TextField;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
 import com.lowdragmc.lowdraglib2.gui.ui.styletemplate.Sprites;
+import com.norman.client.tool.BoxSelectTool;
 import com.norman.client.tool.ClientBlockPalette;
+import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTool;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.tool.FoundationTool;
+import com.norman.openworldeditor.engine.core.selection.BlockBox;
+import com.norman.openworldeditor.engine.core.selection.SelectionGizmoMath;
 import dev.vfyjxf.taffy.style.AlignItems;
 import dev.vfyjxf.taffy.style.FlexDirection;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
+import org.lwjgl.glfw.GLFW;
 
 /**
  * Axiom-style left tool pane: a 4x4 tool grid on top and a scrollable live tool-options section below.
@@ -38,6 +43,13 @@ public class ToolBarView extends View {
 
     private final Label airModeLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 8.0f);
     private final Button airModeButton = new Button();
+    private final UIElement selectionCoordsBox = optionsColumn();
+    private final TextField selCenterX = new TextField();
+    private final TextField selCenterY = new TextField();
+    private final TextField selCenterZ = new TextField();
+    private final TextField selSizeX = new TextField();
+    private final TextField selSizeY = new TextField();
+    private final TextField selSizeZ = new TextField();
 
     private final TextField datumYField = new TextField();
     private final Button pickDatumButton = smallActionButton("吸取基准高度");
@@ -46,7 +58,7 @@ public class ToolBarView extends View {
     private final Button fillBelowButton = smallActionButton("填下方：开");
     private final Button fillDepthButton = smallActionButton("深 16");
     private final Button protectStructuresButton = smallActionButton("保护建筑：开");
-    private final Button pinGridButton = smallActionButton("常驻绿网：关");
+    private final Button gridVisibleButton = smallActionButton("基准平面显示：关");
     private final Label materialLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.5f);
     private final Button executeVisibleButton = new Button();
     private final Button executeSelectionButton = smallActionButton("平整当前选区");
@@ -58,6 +70,7 @@ public class ToolBarView extends View {
     private EditorTool shownTool;
     private boolean shownAirMode;
     private long shownAirDistance = -1L;
+    private BlockBox shownSelectionBox;
 
     private int shownDatumY = Integer.MIN_VALUE;
     private boolean shownPickingDatum;
@@ -66,7 +79,7 @@ public class ToolBarView extends View {
     private boolean shownFillBelow;
     private int shownFillDepth = -1;
     private boolean shownProtect;
-    private boolean shownPinned;
+    private boolean shownGridVisible;
     private String shownMaterial = "";
 
     public ToolBarView() {
@@ -184,18 +197,125 @@ public class ToolBarView extends View {
             syncAirMode(true);
         });
 
+        configureCoordFields();
+
         content.addChildren(name,
                 airModeLabel,
                 airModeButton,
+                selectionCoordsBox,
                 hint("左键点击：定角点 1 / 2（第3次重选）"),
-                hint("拖动红/绿/蓝角箭头：单轴微调"),
-                hint("点击对角白块：切换微调角"),
+                hint("点击任意 8 角白块：切换并拖动角箭头微调"),
+                hint("点击选区中心点：拖动粗移 / 箭头平移 / 绿环旋转"),
+                hint("选区中心模式：R 旋转框 · F / Shift+F 镜像建筑"),
                 hint("Enter 键：固定 / 解锁选区"),
                 hint("Del / Backspace：取消选区"),
                 hint("Ctrl+滚轮：浮空选点并调距（Shift加速）"),
                 hint("X 键：恢复贴合方块"),
                 hint("中键视角 / 右键旋转 / 滚轮缩放"));
         return content;
+    }
+
+    private void configureCoordFields() {
+        TextField[] all = {selCenterX, selCenterY, selCenterZ, selSizeX, selSizeY, selSizeZ};
+        for (TextField field : all) {
+            field.setAnyString();
+            field.layout(layout -> layout.flex(1).height(13));
+            field.addEventListener(UIEvents.KEY_DOWN, event -> {
+                if (event.keyCode == GLFW.GLFW_KEY_ENTER || event.keyCode == GLFW.GLFW_KEY_KP_ENTER) {
+                    commitSelectionFields();
+                    if (getModularUI() != null) {
+                        getModularUI().clearFocus();
+                    }
+                    event.stopPropagation();
+                }
+            });
+            field.addEventListener(UIEvents.BLUR, event -> commitSelectionFields());
+        }
+
+        var centerTitle = AxiomTheme.label(Component.literal("中心坐标 (X / Y / Z)"), AxiomTheme.TEXT_MUTED, 7.5f);
+        centerTitle.layout(layout -> layout.widthPercent(100));
+        var centerRow = threeFieldRow(selCenterX, selCenterY, selCenterZ);
+
+        var sizeTitle = AxiomTheme.label(Component.literal("选区尺寸 (X / Y / Z)"), AxiomTheme.TEXT_MUTED, 7.5f);
+        sizeTitle.layout(layout -> layout.widthPercent(100));
+        var sizeRow = threeFieldRow(selSizeX, selSizeY, selSizeZ);
+
+        var applyBtn = smallActionButton("应用坐标与尺寸");
+        applyBtn.setOnClick(e -> commitSelectionFields());
+
+        var rotMoveRow = twoButtonsRow(
+                smallActionButton("旋转框体 90°"),
+                smallActionButton("移动建筑 (Ctrl+M)"));
+        ((Button) rotMoveRow.getChildren().get(0)).setOnClick(
+                e -> EditorTools.BOX_SELECT.rotateSelectionBox90(Minecraft.getInstance()));
+        ((Button) rotMoveRow.getChildren().get(1)).setOnClick(
+                e -> ClientBlueprintPreview.requestMove(Minecraft.getInstance()));
+
+        var mirrorRow = twoButtonsRow(
+                smallActionButton("X 镜像建筑"),
+                smallActionButton("Z 镜像建筑"));
+        ((Button) mirrorRow.getChildren().get(0)).setOnClick(e -> ClientBlueprintPreview.requestMoveWithTransform(
+                Minecraft.getInstance(), ClientBlueprintPreview.PostCaptureAction.MIRROR_X));
+        ((Button) mirrorRow.getChildren().get(1)).setOnClick(e -> ClientBlueprintPreview.requestMoveWithTransform(
+                Minecraft.getInstance(), ClientBlueprintPreview.PostCaptureAction.MIRROR_Z));
+
+        selectionCoordsBox.addChildren(
+                centerTitle, centerRow,
+                sizeTitle, sizeRow,
+                applyBtn, rotMoveRow, mirrorRow);
+    }
+
+    private static UIElement threeFieldRow(TextField a, TextField b, TextField c) {
+        var row = new UIElement();
+        row.layout(layout -> layout
+                .widthPercent(100)
+                .height(14)
+                .flexDirection(FlexDirection.ROW)
+                .gapAll(2));
+        row.addChildren(a, b, c);
+        return row;
+    }
+
+    private static UIElement twoButtonsRow(Button left, Button right) {
+        var row = new UIElement();
+        row.layout(layout -> layout
+                .widthPercent(100)
+                .height(14)
+                .flexDirection(FlexDirection.ROW)
+                .gapAll(2));
+        left.layout(layout -> layout.flex(1).height(14));
+        right.layout(layout -> layout.flex(1).height(14));
+        row.addChildren(left, right);
+        return row;
+    }
+
+    private void commitSelectionFields() {
+        BlockBox current = EditorTools.BOX_SELECT.liveDisplayBox();
+        if (current == null) {
+            return;
+        }
+        try {
+            int cx = Integer.parseInt(selCenterX.getValue().trim());
+            int cy = Integer.parseInt(selCenterY.getValue().trim());
+            int cz = Integer.parseInt(selCenterZ.getValue().trim());
+            int sx = Integer.parseInt(selSizeX.getValue().trim());
+            int sy = Integer.parseInt(selSizeY.getValue().trim());
+            int sz = Integer.parseInt(selSizeZ.getValue().trim());
+            if (sx < 1 || sy < 1 || sz < 1) {
+                if (Minecraft.getInstance().player != null) {
+                    Minecraft.getInstance().player.sendOverlayMessage(Component.literal("选区尺寸必须 >= 1"));
+                }
+                syncSelectionCoords(true);
+                return;
+            }
+            BlockBox next = SelectionGizmoMath.fromCenterAndSize(cx, cy, cz, sx, sy, sz);
+            if (!next.equals(current)) {
+                EditorTools.BOX_SELECT.applyBoxFromUi(Minecraft.getInstance(), next);
+            }
+            shownSelectionBox = next;
+        } catch (NumberFormatException ex) {
+            syncSelectionCoords(true);
+        }
     }
 
     private UIElement buildFoundationOptions() {
@@ -272,8 +392,8 @@ public class ToolBarView extends View {
             EditorTools.FOUNDATION.toggleProtectStructures();
             syncFoundationOptions(true);
         });
-        pinGridButton.setOnClick(e -> {
-            EditorTools.FOUNDATION.toggleGridPinned();
+        gridVisibleButton.setOnClick(e -> {
+            EditorTools.FOUNDATION.toggleGridVisible(Minecraft.getInstance());
             syncFoundationOptions(true);
         });
 
@@ -298,7 +418,7 @@ public class ToolBarView extends View {
                 clearRow,
                 fillRow,
                 protectStructuresButton,
-                pinGridButton,
+                gridVisibleButton,
                 materialLabel,
                 executeVisibleButton,
                 executeSelectionButton,
@@ -352,9 +472,42 @@ public class ToolBarView extends View {
         }
         if (active == EditorTools.BOX_SELECT) {
             syncAirMode(force);
+            syncSelectionCoords(force);
         } else if (active == EditorTools.FOUNDATION) {
             syncFoundationOptions(force);
         }
+    }
+
+    private void syncSelectionCoords(boolean force) {
+        BlockBox box = EditorTools.BOX_SELECT.liveDisplayBox();
+        selectionCoordsBox.setDisplay(box != null);
+        if (box == null) {
+            shownSelectionBox = null;
+            return;
+        }
+        if (anySelectionFieldFocused()) {
+            return;
+        }
+        if (!force && box.equals(shownSelectionBox)) {
+            return;
+        }
+        shownSelectionBox = box;
+        int[] c = SelectionGizmoMath.centerBlock(box);
+        selCenterX.setText(String.valueOf(c[0]));
+        selCenterY.setText(String.valueOf(c[1]));
+        selCenterZ.setText(String.valueOf(c[2]));
+        selSizeX.setText(String.valueOf(box.sizeX()));
+        selSizeY.setText(String.valueOf(box.sizeY()));
+        selSizeZ.setText(String.valueOf(box.sizeZ()));
+    }
+
+    private boolean anySelectionFieldFocused() {
+        return selCenterX.isFocused()
+                || selCenterY.isFocused()
+                || selCenterZ.isFocused()
+                || selSizeX.isFocused()
+                || selSizeY.isFocused()
+                || selSizeZ.isFocused();
     }
 
     private void syncFoundationOptions(boolean force) {
@@ -366,7 +519,7 @@ public class ToolBarView extends View {
         boolean fillBelow = f.isFillBelow();
         int fillD = f.fillBelowDepth();
         boolean protect = f.isProtectStructures();
-        boolean pinned = f.isGridPinned();
+        boolean gridVisible = f.isGridVisible();
         String matName = ClientBlockPalette.selected().getBlock().getName().getString();
 
         if (!force
@@ -377,7 +530,7 @@ public class ToolBarView extends View {
                 && fillBelow == shownFillBelow
                 && fillD == shownFillDepth
                 && protect == shownProtect
-                && pinned == shownPinned
+                && gridVisible == shownGridVisible
                 && matName.equals(shownMaterial)) {
             return;
         }
@@ -388,7 +541,7 @@ public class ToolBarView extends View {
         shownFillBelow = fillBelow;
         shownFillDepth = fillD;
         shownProtect = protect;
-        shownPinned = pinned;
+        shownGridVisible = gridVisible;
         shownMaterial = matName;
 
         if (!datumYField.isFocused()) {
@@ -404,7 +557,11 @@ public class ToolBarView extends View {
         fillBelowButton.setText(Component.literal(fillBelow ? "填下方：开" : "填下方：关"));
         fillDepthButton.setText(Component.literal("深" + fillD));
         protectStructuresButton.setText(Component.literal(protect ? "保护建筑：开" : "保护建筑：关"));
-        pinGridButton.setText(Component.literal(pinned ? "常驻绿网：开" : "常驻绿网：关"));
+        gridVisibleButton.setText(Component.literal(gridVisible ? "基准平面显示：开" : "基准平面显示：关"));
+        gridVisibleButton.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(gridVisible ? EMERALD_BASE : AxiomTheme.CELL))
+                .hoverTexture(AxiomTheme.fill(gridVisible ? EMERALD_HOVER : AxiomTheme.HEADER))
+                .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
         materialLabel.setText(Component.literal("地基材质：" + matName));
     }
 

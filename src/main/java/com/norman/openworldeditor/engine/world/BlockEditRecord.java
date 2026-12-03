@@ -7,7 +7,8 @@ import net.minecraft.world.level.block.state.BlockState;
 
 /**
  * Immutable server-side memory snapshot of a single committed 2PC world modification, storing
- * exact before/after paletted block states and full {@link CompoundTag} block-entity payloads.
+ * exact before/after paletted block states and full {@link CompoundTag} block-entity payloads
+ * (plus optional source-clear snapshot for atomic Move operations).
  */
 public record BlockEditRecord(
         long txId,
@@ -15,15 +16,38 @@ public record BlockEditRecord(
         BlockBox box,
         PalettedVolume<BlockState, CompoundTag> beforeVolume,
         PalettedVolume<BlockState, CompoundTag> afterVolume,
+        BlockBox clearSourceBox,
+        PalettedVolume<BlockState, CompoundTag> sourceBeforeVolume,
         String summary,
         long approxBytes) {
+
+    public BlockEditRecord(
+            long txId,
+            String dimension,
+            BlockBox box,
+            PalettedVolume<BlockState, CompoundTag> beforeVolume,
+            PalettedVolume<BlockState, CompoundTag> afterVolume,
+            String summary,
+            long approxBytes) {
+        this(txId, dimension, box, beforeVolume, afterVolume, null, null, summary, approxBytes);
+    }
 
     /** Estimates heap usage (bytes) for bounded memory eviction. */
     public static long estimateBytes(
             PalettedVolume<BlockState, CompoundTag> before,
             PalettedVolume<BlockState, CompoundTag> after) {
-        long cells = (long) before.volume() + (long) after.volume();
-        long blockEntities = (long) before.blockEntityCount() + (long) after.blockEntityCount();
+        return estimateBytes(before, after, null);
+    }
+
+    /** Estimates heap usage (bytes) across primary and optional move-source snapshots. */
+    public static long estimateBytes(
+            PalettedVolume<BlockState, CompoundTag> before,
+            PalettedVolume<BlockState, CompoundTag> after,
+            PalettedVolume<BlockState, CompoundTag> sourceBefore) {
+        long cells = (long) before.volume() + (long) after.volume()
+                + (sourceBefore == null ? 0L : sourceBefore.volume());
+        long blockEntities = (long) before.blockEntityCount() + (long) after.blockEntityCount()
+                + (sourceBefore == null ? 0L : sourceBefore.blockEntityCount());
         return cells * 4L + blockEntities * 512L + 256L;
     }
 }

@@ -45,24 +45,78 @@ public final class SelectionGizmoMath {
         }
     }
 
-    /** Opposite diagonal corners of an inclusive {@link BlockBox}. */
+    /** All 8 vertices of an inclusive {@link BlockBox} (keeping {@link #MIN} and {@link #MAX}). */
     public enum Corner {
-        MIN(-1),
-        MAX(1);
+        MIN(false, false, false),
+        MAX_X_MIN_YZ(true, false, false),
+        MIN_X_MAX_Y_MIN_Z(false, true, false),
+        MAX_XY_MIN_Z(true, true, false),
+        MIN_XY_MAX_Z(false, false, true),
+        MAX_X_MIN_Y_MAX_Z(true, false, true),
+        MIN_X_MAX_YZ(false, true, true),
+        MAX(true, true, true);
 
-        private final int sign;
+        private final boolean maxX;
+        private final boolean maxY;
+        private final boolean maxZ;
 
-        Corner(int sign) {
-            this.sign = sign;
+        Corner(boolean maxX, boolean maxY, boolean maxZ) {
+            this.maxX = maxX;
+            this.maxY = maxY;
+            this.maxZ = maxZ;
         }
 
-        /** Sign along each axis pointing outward from the box ({@code -1} for MIN, {@code +1} for MAX). */
+        public boolean isMaxX() {
+            return maxX;
+        }
+
+        public boolean isMaxY() {
+            return maxY;
+        }
+
+        public boolean isMaxZ() {
+            return maxZ;
+        }
+
+        public boolean isMax(Axis axis) {
+            Objects.requireNonNull(axis, "axis");
+            return switch (axis) {
+                case X -> maxX;
+                case Y -> maxY;
+                case Z -> maxZ;
+            };
+        }
+
+        public int signX() {
+            return maxX ? 1 : -1;
+        }
+
+        public int signY() {
+            return maxY ? 1 : -1;
+        }
+
+        public int signZ() {
+            return maxZ ? 1 : -1;
+        }
+
+        /** Outward arrow sign along {@code axis} ({@code -1} on min face, {@code +1} on max face). */
+        public int sign(Axis axis) {
+            return isMax(axis) ? 1 : -1;
+        }
+
+        /** Legacy X-axis sign ({@code -1} for {@link #MIN}, {@code +1} for {@link #MAX}). */
         public int sign() {
-            return sign;
+            return signX();
         }
 
+        /** Diagonally opposite vertex on the same bounding box. */
         public Corner opposite() {
-            return this == MIN ? MAX : MIN;
+            for (Corner c : values()) {
+                if (c.maxX != maxX && c.maxY != maxY && c.maxZ != maxZ) {
+                    return c;
+                }
+            }
+            return MAX;
         }
     }
 
@@ -81,16 +135,57 @@ public final class SelectionGizmoMath {
     public static double[] cornerWorldPos(BlockBox box, Corner corner) {
         Objects.requireNonNull(box, "box");
         Objects.requireNonNull(corner, "corner");
-        return corner == Corner.MIN
-                ? new double[]{box.minX(), box.minY(), box.minZ()}
-                : new double[]{box.maxX() + 1.0, box.maxY() + 1.0, box.maxZ() + 1.0};
+        return new double[]{
+                corner.isMaxX() ? box.maxX() + 1.0 : box.minX(),
+                corner.isMaxY() ? box.maxY() + 1.0 : box.minY(),
+                corner.isMaxZ() ? box.maxZ() + 1.0 : box.minZ()
+        };
+    }
+
+    /** Exact geometric world center {@code ((min+max+1)*0.5)} of an inclusive {@link BlockBox}. */
+    public static double[] boxCenter(BlockBox box) {
+        Objects.requireNonNull(box, "box");
+        return new double[]{
+                (box.minX() + box.maxX() + 1.0) * 0.5,
+                (box.minY() + box.maxY() + 1.0) * 0.5,
+                (box.minZ() + box.maxZ() + 1.0) * 0.5
+        };
+    }
+
+    /** Integer center block coordinate corresponding to {@link #fromCenterAndSize}. */
+    public static int[] centerBlock(BlockBox box) {
+        Objects.requireNonNull(box, "box");
+        return new int[]{
+                Math.floorDiv(box.minX() + box.maxX(), 2),
+                Math.floorDiv(box.minY() + box.maxY(), 2),
+                Math.floorDiv(box.minZ() + box.maxZ(), 2)
+        };
+    }
+
+    /** Builds a {@link BlockBox} from center block coordinate and inclusive dimensions {@code >= 1}. */
+    public static BlockBox fromCenterAndSize(int cx, int cy, int cz, int sizeX, int sizeY, int sizeZ) {
+        if (sizeX < 1 || sizeY < 1 || sizeZ < 1) {
+            throw new IllegalArgumentException("Selection dimensions must be >= 1, got "
+                    + sizeX + "x" + sizeY + "x" + sizeZ);
+        }
+        int minX = cx - Math.floorDiv(sizeX - 1, 2);
+        int minY = cy - Math.floorDiv(sizeY - 1, 2);
+        int minZ = cz - Math.floorDiv(sizeZ - 1, 2);
+        return new BlockBox(minX, minY, minZ, minX + sizeX - 1, minY + sizeY - 1, minZ + sizeZ - 1);
+    }
+
+    /** Swaps horizontal {@code X}/{@code Z} dimensions around {@link #centerBlock(BlockBox)}. */
+    public static BlockBox rotateBox90(BlockBox box) {
+        Objects.requireNonNull(box, "box");
+        int[] c = centerBlock(box);
+        return fromCenterAndSize(c[0], c[1], c[2], box.sizeZ(), box.sizeY(), box.sizeX());
     }
 
     /** Outward unit direction for {@code axis} at {@code corner}. */
     public static double[] axisDirection(Corner corner, Axis axis) {
         Objects.requireNonNull(corner, "corner");
         Objects.requireNonNull(axis, "axis");
-        double s = corner.sign();
+        double s = corner.sign(axis);
         return new double[]{s * axis.dx(), s * axis.dy(), s * axis.dz()};
     }
 
@@ -218,18 +313,29 @@ public final class SelectionGizmoMath {
         int maxY = initial.maxY();
         int maxZ = initial.maxZ();
 
-        int worldDelta = arrowDeltaBlocks * corner.sign();
-        if (corner == Corner.MIN) {
-            switch (axis) {
-                case X -> minX += worldDelta;
-                case Y -> minY += worldDelta;
-                case Z -> minZ += worldDelta;
+        int worldDelta = arrowDeltaBlocks * corner.sign(axis);
+        boolean editMax = corner.isMax(axis);
+        switch (axis) {
+            case X -> {
+                if (editMax) {
+                    maxX += worldDelta;
+                } else {
+                    minX += worldDelta;
+                }
             }
-        } else {
-            switch (axis) {
-                case X -> maxX += worldDelta;
-                case Y -> maxY += worldDelta;
-                case Z -> maxZ += worldDelta;
+            case Y -> {
+                if (editMax) {
+                    maxY += worldDelta;
+                } else {
+                    minY += worldDelta;
+                }
+            }
+            case Z -> {
+                if (editMax) {
+                    maxZ += worldDelta;
+                } else {
+                    minZ += worldDelta;
+                }
             }
         }
         return BlockBox.between(minX, minY, minZ, maxX, maxY, maxZ);

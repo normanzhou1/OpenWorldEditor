@@ -85,7 +85,7 @@ public enum BlockFace {
         return corners.clone();
     }
 
-    int cornerComponent(int corner, int axis) {
+    public int cornerComponent(int corner, int axis) {
         return (int) corners[corner * 3 + axis];
     }
 }

@@ -5,6 +5,7 @@ import com.norman.openworldeditor.engine.core.session.EditorSession;
 import com.norman.openworldeditor.engine.core.session.EditorSessionRegistry;
 import com.norman.openworldeditor.engine.core.session.OpenResult;
 import com.norman.openworldeditor.engine.world.EditTaskScheduler;
+import com.norman.openworldeditor.engine.world.ServerClipboardStore;
 import com.norman.openworldeditor.engine.world.ServerHistoryStore;
 import com.norman.openworldeditor.network.NeoForgeNetwork;
 import net.minecraft.server.MinecraftServer;
@@ -82,6 +83,8 @@ public final class ServerEditorSessions {
                 close(player.getUUID(), player.level().getServer());
                 EditTaskScheduler.cancelPlayerQueue(player.getUUID());
                 ServerHistoryStore.clearPlayer(player.getUUID());
+                ServerClipboardStore.clearPlayer(player.getUUID());
+                NeoForgeNetwork.clearPlayerTransfers(player.getUUID());
             }
         });
 
@@ -90,6 +93,8 @@ public final class ServerEditorSessions {
                     && close(player.getUUID(), player.level().getServer())) {
                 EditTaskScheduler.cancelPlayerQueue(player.getUUID());
                 ServerHistoryStore.clearPlayer(player.getUUID());
+                ServerClipboardStore.clearPlayer(player.getUUID());
+                NeoForgeNetwork.clearPlayerTransfers(player.getUUID());
                 NeoForgeNetwork.sendInactive(player);
             }
         });
@@ -97,6 +102,8 @@ public final class ServerEditorSessions {
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent event) -> {
             REGISTRY.clear();
             EditTaskScheduler.clearAll();
+            ServerClipboardStore.clearAll();
+            NeoForgeNetwork.clearAllTransfers();
             restoreMovementCheckNow(event.getServer());
         });
 

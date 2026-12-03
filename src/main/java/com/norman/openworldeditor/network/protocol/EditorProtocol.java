@@ -14,7 +14,7 @@ import net.minecraft.resources.Identifier;
 public final class EditorProtocol {
 
     /** Bumped whenever the payload set or any field layout changes. */
-    public static final int VERSION = 6;
+    public static final int VERSION = 8;
 
     public static final Identifier ENTER_EDITOR =
             Identifier.fromNamespaceAndPath("openworldeditor", "enter_editor");
@@ -41,6 +41,18 @@ public final class EditorProtocol {
     /** C2S: replay one or more block transactions in undo or redo direction. */
     public static final Identifier HISTORY_REPLAY =
             Identifier.fromNamespaceAndPath("openworldeditor", "history_replay");
+    /** C2S: capture active selection into the server clipboard (copy / cut / move). */
+    public static final Identifier CLIPBOARD_CAPTURE =
+            Identifier.fromNamespaceAndPath("openworldeditor", "clipboard_capture");
+    /** S2C: chunked serialized {@code .indbp} clipboard sync back to the client preview. */
+    public static final Identifier CLIPBOARD_SYNC =
+            Identifier.fromNamespaceAndPath("openworldeditor", "clipboard_sync");
+    /** C2S: commit a transformed paste or atomic move from the active server clipboard. */
+    public static final Identifier PASTE_CLIPBOARD =
+            Identifier.fromNamespaceAndPath("openworldeditor", "paste_clipboard");
+    /** C2S: upload chunked serialized {@code .indbp} blueprint bytes to become active clipboard. */
+    public static final Identifier UPLOAD_BLUEPRINT =
+            Identifier.fromNamespaceAndPath("openworldeditor", "upload_blueprint");
     /** S2C: the authoritative selection box (or a refusal reason). */
     public static final Identifier SELECTION_STATE =
             Identifier.fromNamespaceAndPath("openworldeditor", "selection_state");

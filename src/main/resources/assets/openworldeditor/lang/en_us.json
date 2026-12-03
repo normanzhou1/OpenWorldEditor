@@ -28,7 +28,7 @@
   "tool.openworldeditor.box_select.name": "Box Select (2)",
   "tool.openworldeditor.foundation.name": "Foundation Datum (3)",
   "status.openworldeditor.tool.camera_move": "Left - Pan    ·    Middle - Look    ·    Right - Orbit    ·    Wheel - Zoom    ·    WASD/Space/Shift - Move",
-  "status.openworldeditor.tool.box_select": "Left - Corner/Arrows  ·  Ctrl+F - Fill  ·  Q - Eyedropper  ·  Ctrl+Z/Y - Undo/Redo",
+  "status.openworldeditor.tool.box_select": "Left - Corner/Arrows  ·  Ctrl+C/X/V/M - Clipboard/Move  ·  Ctrl+F - Fill  ·  Q - Eyedropper  ·  Ctrl+Z/Y - Undo/Redo",
   "status.openworldeditor.tool.foundation": "Left Grid - Corner  ·  Ctrl+Scroll - Datum Y  ·  Ctrl+Z/Y - Undo/Redo",
   "message.openworldeditor.enter_refused": "Editor access refused: requires moderator permission or session limit reached",
   "message.openworldeditor.eyedropper_picked": "Selected block: %s",

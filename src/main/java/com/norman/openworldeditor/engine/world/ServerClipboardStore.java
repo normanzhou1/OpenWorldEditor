@@ -1,0 +1,48 @@
+package com.norman.openworldeditor.engine.world;
+
+import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
+import com.norman.openworldeditor.engine.core.selection.BlockBox;
+import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.level.block.state.BlockState;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Ephemeral server-side per-player clipboard store holding captured volumes and optional move-source
+ * bounding boxes. Cleared on logout, dimension switch, or server stop.
+ */
+public final class ServerClipboardStore {
+
+    public record ClipboardEntry(
+            PalettedVolume<BlockState, CompoundTag> volume,
+            BlockBox sourceBox,
+            String dimension,
+            String name,
+            CopyStrategy defaultStrategy) {
+    }
+
+    private static final Map<UUID, ClipboardEntry> CLIPBOARDS = new HashMap<>();
+
+    private ServerClipboardStore() {
+    }
+
+    public static void put(UUID playerId, ClipboardEntry entry) {
+        CLIPBOARDS.put(playerId, entry);
+    }
+
+    public static Optional<ClipboardEntry> find(UUID playerId) {
+        return Optional.ofNullable(CLIPBOARDS.get(playerId));
+    }
+
+    public static void clearPlayer(UUID playerId) {
+        CLIPBOARDS.remove(playerId);
+    }
+
+    public static void clearAll() {
+        CLIPBOARDS.clear();
+    }
+}

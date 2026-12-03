@@ -3,9 +3,11 @@ package com.norman.client.viewport;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.norman.client.history.ClientHistoryEntry;
 import com.norman.client.history.ClientHistoryManager;
+import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTools;
 import com.norman.openworldeditor.engine.core.camera.EditorCamera;
 import com.norman.openworldeditor.engine.core.camera.MovementInput;
+import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.network.protocol.ClientSelectionState;
 import com.norman.openworldeditor.network.protocol.SelectionStatePayload;
 import net.minecraft.client.KeyMapping;
@@ -304,7 +306,11 @@ public final class EditorCameraController {
         } else if (panning) {
             pan(client, mx, my);
         }
-        EditorTools.active().onFrameUpdate(client, mx, my, isButtonDown(client, GLFW.GLFW_MOUSE_BUTTON_LEFT));
+        boolean leftDown = isButtonDown(client, GLFW.GLFW_MOUSE_BUTTON_LEFT);
+        ClientBlueprintPreview.onFrameUpdate(client, mx, my, leftDown);
+        if (!ClientBlueprintPreview.isPreviewActive() && !ClientBlueprintPreview.isDraggingGizmo()) {
+            EditorTools.active().onFrameUpdate(client, mx, my, leftDown);
+        }
     }
 
     /**
@@ -402,13 +408,23 @@ public final class EditorCameraController {
     }
 
     private static boolean selectSelectionPivot(EditorCamera camera) {
-        SelectionStatePayload sel = ClientSelectionState.current();
-        if (!sel.present()) {
-            return false;
+        double cx;
+        double cy;
+        double cz;
+        if (ClientBlueprintPreview.isPreviewActive()) {
+            double[] previewCenter = ClientBlueprintPreview.gizmoCenter();
+            cx = previewCenter[0];
+            cy = previewCenter[1];
+            cz = previewCenter[2];
+        } else {
+            BlockBox box = EditorTools.BOX_SELECT.liveDisplayBox();
+            if (box == null) {
+                return false;
+            }
+            cx = (box.minX() + box.maxX() + 1.0) * 0.5;
+            cy = (box.minY() + box.maxY() + 1.0) * 0.5;
+            cz = (box.minZ() + box.maxZ() + 1.0) * 0.5;
         }
-        double cx = (sel.minX() + sel.maxX() + 1.0) * 0.5;
-        double cy = (sel.minY() + sel.maxY() + 1.0) * 0.5;
-        double cz = (sel.minZ() + sel.maxZ() + 1.0) * 0.5;
         double vx = cx - camera.x();
         double vy = cy - camera.y();
         double vz = cz - camera.z();

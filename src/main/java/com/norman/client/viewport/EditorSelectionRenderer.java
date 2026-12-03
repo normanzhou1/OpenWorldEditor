@@ -1,11 +1,13 @@
 package com.norman.client.viewport;
 
 import com.norman.client.tool.BoxSelectTool;
+import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.tool.FoundationTool;
 import com.norman.openworldeditor.engine.core.camera.EditorCamera;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.selection.SelectionGizmoMath;
+import com.norman.openworldeditor.engine.core.selection.TransformGizmoMath;
 import com.norman.openworldeditor.engine.core.world.FoundationFillMode;
 import com.norman.openworldeditor.network.protocol.ClientEditorState;
 import com.norman.openworldeditor.network.protocol.ClientSelectionState;
@@ -73,21 +75,25 @@ public final class EditorSelectionRenderer {
             return;
         }
         try {
+            boolean previewActive = ClientBlueprintPreview.isPreviewActive();
+            if (previewActive) {
+                emitBlueprintPreviewGizmo();
+            }
             boolean locked = EditorTools.BOX_SELECT.isSelectionLocked();
             BoxSelectTool boxTool = EditorTools.active() instanceof BoxSelectTool tool ? tool : null;
             FoundationTool foundationTool = EditorTools.FOUNDATION;
-            boolean foundationActive = EditorTools.active() == foundationTool;
             BlockBox box = resolveDisplayBox(EditorTools.BOX_SELECT);
-            if (foundationTool.isDatumInitialized() && (foundationActive || foundationTool.isGridPinned())) {
-                emitDatumPlaneGrid(box, foundationTool, foundationActive);
+            if (foundationTool.isDatumInitialized() && foundationTool.isGridVisible()) {
+                emitDatumPlaneGrid(previewActive ? null : box, foundationTool,
+                        !previewActive && EditorTools.active() == foundationTool);
             }
-            if (box != null) {
+            if (!previewActive && box != null) {
                 emitSelectionBox(box, locked);
                 if (boxTool != null && !locked) {
-                    emitCornerGizmos(box, boxTool);
+                    emitSelectionGizmos(box, boxTool);
                 }
             }
-            if (boxTool != null && !locked && !boxTool.isDraggingGizmo()) {
+            if (!previewActive && boxTool != null && !locked && !boxTool.isDraggingGizmo()) {
                 BlockPos hovered = boxTool.hoveredBlock();
                 if (hovered != null) {
                     emitHoverTarget(hovered, boxTool.isAirTargetMode());
@@ -136,44 +142,84 @@ public final class EditorSelectionRenderer {
         Gizmos.cuboid(aabb, GizmoStyle.strokeAndFill(strokeColor, STROKE_WIDTH, fillColor));
     }
 
-    private static void emitCornerGizmos(BlockBox box, BoxSelectTool boxTool) {
+    private static void emitSelectionGizmos(BlockBox box, BoxSelectTool boxTool) {
         EditorCamera camera = EditorViewport.camera();
-        SelectionGizmoMath.Corner active = boxTool.activeCorner();
-        double[] p0 = SelectionGizmoMath.cornerWorldPos(box, active);
-        double camDist = distance(camera, p0);
-        double arrowLen = SelectionGizmoMath.arrowLength(camDist);
-        double cubeHalf = Math.max(0.12, Math.min(0.45, arrowLen * 0.07));
-
-        AABB activeCube = new AABB(
-                p0[0] - cubeHalf, p0[1] - cubeHalf, p0[2] - cubeHalf,
-                p0[0] + cubeHalf, p0[1] + cubeHalf, p0[2] + cubeHalf);
-        Gizmos.cuboid(activeCube, GizmoStyle.strokeAndFill(0xFFFFFFFF, 1.5f, 0xEEFFFFFF)).setAlwaysOnTop();
-
+        boolean centerMode = boxTool.activeHandle() == BoxSelectTool.ActiveHandle.CENTER;
         SelectionGizmoMath.Axis highlighted = boxTool.isDraggingGizmo()
                 ? boxTool.dragAxis()
                 : boxTool.hoveredAxis();
 
-        Vec3 start = new Vec3(p0[0], p0[1], p0[2]);
-        for (SelectionGizmoMath.Axis axis : SelectionGizmoMath.Axis.values()) {
-            double[] dir = SelectionGizmoMath.axisDirection(active, axis);
-            Vec3 end = start.add(dir[0] * arrowLen, dir[1] * arrowLen, dir[2] * arrowLen);
-            boolean hot = axis == highlighted;
-            int color = axisColor(axis, hot);
-            float width = hot ? 5.0f : 3.5f;
-            Gizmos.arrow(start, end, color, width).setAlwaysOnTop();
+        // Draw all 8 corner cubes; active corner carries 3 outward RGB arrows when in CORNER mode.
+        for (SelectionGizmoMath.Corner corner : SelectionGizmoMath.Corner.values()) {
+            double[] p = SelectionGizmoMath.cornerWorldPos(box, corner);
+            double camDist = distance(camera, p);
+            double arrowLen = SelectionGizmoMath.arrowLength(camDist);
+            boolean isActiveCorner = !centerMode && corner == boxTool.activeCorner();
+            if (isActiveCorner) {
+                double cubeHalf = Math.max(0.12, Math.min(0.45, arrowLen * 0.07));
+                AABB activeCube = new AABB(
+                        p[0] - cubeHalf, p[1] - cubeHalf, p[2] - cubeHalf,
+                        p[0] + cubeHalf, p[1] + cubeHalf, p[2] + cubeHalf);
+                Gizmos.cuboid(activeCube, GizmoStyle.strokeAndFill(0xFFFFFFFF, 1.5f, 0xEEFFFFFF)).setAlwaysOnTop();
+
+                Vec3 start = new Vec3(p[0], p[1], p[2]);
+                for (SelectionGizmoMath.Axis axis : SelectionGizmoMath.Axis.values()) {
+                    double[] dir = SelectionGizmoMath.axisDirection(corner, axis);
+                    Vec3 end = start.add(dir[0] * arrowLen, dir[1] * arrowLen, dir[2] * arrowLen);
+                    boolean hot = axis == highlighted;
+                    int color = axisColor(axis, hot);
+                    float width = hot ? 5.0f : 3.5f;
+                    Gizmos.arrow(start, end, color, width).setAlwaysOnTop();
+                }
+            } else {
+                double half = Math.max(0.10, Math.min(0.38, arrowLen * 0.06));
+                boolean hot = boxTool.hoveredHandleCorner() == corner;
+                AABB cube = new AABB(
+                        p[0] - half, p[1] - half, p[2] - half,
+                        p[0] + half, p[1] + half, p[2] + half);
+                int fill = hot ? 0xEEFFE066 : 0xAAFFFFFF;
+                int stroke = hot ? 0xFFFFE066 : 0xCCFFFFFF;
+                Gizmos.cuboid(cube, GizmoStyle.strokeAndFill(stroke, 1.5f, fill)).setAlwaysOnTop();
+            }
         }
 
-        SelectionGizmoMath.Corner opp = active.opposite();
-        double[] q = SelectionGizmoMath.cornerWorldPos(box, opp);
-        double oppLen = SelectionGizmoMath.arrowLength(distance(camera, q));
-        double oppHalf = Math.max(0.11, Math.min(0.42, oppLen * 0.065));
-        boolean oppHot = boxTool.hoveredHandleCorner() == opp;
-        AABB oppCube = new AABB(
-                q[0] - oppHalf, q[1] - oppHalf, q[2] - oppHalf,
-                q[0] + oppHalf, q[1] + oppHalf, q[2] + oppHalf);
-        int oppFill = oppHot ? 0xEEFFE066 : 0xAAFFFFFF;
-        int oppStroke = oppHot ? 0xFFFFE066 : 0xCCFFFFFF;
-        Gizmos.cuboid(oppCube, GizmoStyle.strokeAndFill(oppStroke, 1.5f, oppFill)).setAlwaysOnTop();
+        // Selection center cube (always shown; switches to move/rotate center gizmo on click/drag).
+        double[] center = SelectionGizmoMath.boxCenter(box);
+        double centerDist = distance(camera, center);
+        double centerArrowLen = TransformGizmoMath.arrowLength(centerDist);
+        double ringRadius = TransformGizmoMath.ringRadius(centerDist);
+        double centerHalf = Math.max(0.14, Math.min(0.45, centerArrowLen * 0.075));
+        boolean centerHot = boxTool.isDraggingCenter() || boxTool.isHoveredCenter();
+        int centerFill = centerHot ? 0xEEFFE066 : (centerMode ? 0xEE7CC8FF : 0xBBFFFFFF);
+        int centerStroke = centerHot ? 0xFFFFE066 : 0xFFFFFFFF;
+        AABB centerCube = new AABB(
+                center[0] - centerHalf, center[1] - centerHalf, center[2] - centerHalf,
+                center[0] + centerHalf, center[1] + centerHalf, center[2] + centerHalf);
+        Gizmos.cuboid(centerCube, GizmoStyle.strokeAndFill(centerStroke, 1.6f, centerFill)).setAlwaysOnTop();
+
+        if (centerMode) {
+            Vec3 c = new Vec3(center[0], center[1], center[2]);
+            boolean ringHot = boxTool.isDraggingRotateRing() || boxTool.isHoveredRotateRing();
+            int greenRingColor = ringHot ? 0xFF98FFA6 : 0xEE39E65B;
+            float greenRingWidth = ringHot ? 4.2f : 2.6f;
+            final int segments = 36;
+            for (int i = 0; i < segments; i++) {
+                double a0 = (Math.PI * 2.0 * i) / segments;
+                double a1 = (Math.PI * 2.0 * (i + 1)) / segments;
+                Gizmos.line(
+                        c.add(Math.cos(a0) * ringRadius, 0.0, Math.sin(a0) * ringRadius),
+                        c.add(Math.cos(a1) * ringRadius, 0.0, Math.sin(a1) * ringRadius),
+                        greenRingColor, greenRingWidth).setAlwaysOnTop();
+            }
+            for (SelectionGizmoMath.Axis axis : SelectionGizmoMath.Axis.values()) {
+                double[] dir = TransformGizmoMath.axisUnit(axis);
+                Vec3 end = c.add(dir[0] * centerArrowLen, dir[1] * centerArrowLen, dir[2] * centerArrowLen);
+                boolean hot = axis == highlighted;
+                int color = axisColor(axis, hot);
+                float width = hot ? 5.2f : 3.5f;
+                Gizmos.arrow(c, end, color, width).setAlwaysOnTop();
+            }
+        }
     }
 
     private static void emitHoverTarget(BlockPos hovered, boolean airMode) {
@@ -198,6 +244,74 @@ public final class EditorSelectionRenderer {
         double dy = p[1] - camera.y();
         double dz = p[2] - camera.z();
         return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    private static void emitBlueprintPreviewGizmo() {
+        int ox = ClientBlueprintPreview.originX();
+        int oy = ClientBlueprintPreview.originY();
+        int oz = ClientBlueprintPreview.originZ();
+        int sx = ClientBlueprintPreview.currentSizeX();
+        int sy = ClientBlueprintPreview.currentSizeY();
+        int sz = ClientBlueprintPreview.currentSizeZ();
+
+        AABB previewBox = new AABB(ox, oy, oz, ox + sx, oy + sy, oz + sz).inflate(0.01);
+        Gizmos.cuboid(previewBox, GizmoStyle.stroke(0xEEFFFFFF, 2.2f));
+
+        double[] center = ClientBlueprintPreview.gizmoCenter();
+        double dist = distance(EditorViewport.camera(), center);
+        double arrowLen = TransformGizmoMath.arrowLength(dist);
+        double ringRadius = TransformGizmoMath.ringRadius(dist);
+        double cubeHalf = Math.max(0.16, Math.min(0.48, arrowLen * 0.08));
+
+        Vec3 c = new Vec3(center[0], center[1], center[2]);
+
+        // Long world-axis alignment guides matching Axiom's move preview aesthetic.
+        Gizmos.line(c.add(-64.0, 0.0, 0.0), c.add(64.0, 0.0, 0.0), 0x66FF4040, 1.2f);
+        Gizmos.line(c.add(0.0, -64.0, 0.0), c.add(0.0, 64.0, 0.0), 0x6639D353, 1.2f);
+        Gizmos.line(c.add(0.0, 0.0, -64.0), c.add(0.0, 0.0, 64.0), 0x663B82F6, 1.2f);
+
+        // Decorative meridian rings (X & Z planes) + interactive green horizontal Y-rotation ring.
+        boolean ringHot = ClientBlueprintPreview.isDraggingRotateRing()
+                || ClientBlueprintPreview.isHoveredRotateRing();
+        int greenRingColor = ringHot ? 0xFF98FFA6 : 0xEE39E65B;
+        float greenRingWidth = ringHot ? 4.2f : 2.8f;
+
+        final int segments = 36;
+        for (int i = 0; i < segments; i++) {
+            double a0 = (Math.PI * 2.0 * i) / segments;
+            double a1 = (Math.PI * 2.0 * (i + 1)) / segments;
+            double c0 = Math.cos(a0) * ringRadius;
+            double s0 = Math.sin(a0) * ringRadius;
+            double c1 = Math.cos(a1) * ringRadius;
+            double s1 = Math.sin(a1) * ringRadius;
+
+            // Green XZ horizontal ring (interactive 90° Y-axis rotation)
+            Gizmos.line(c.add(c0, 0.0, s0), c.add(c1, 0.0, s1), greenRingColor, greenRingWidth).setAlwaysOnTop();
+            // Subtle Red YZ & Blue XY reference rings like Axiom Figure 1 & 2
+            Gizmos.line(c.add(0.0, c0, s0), c.add(0.0, c1, s1), 0x88E53935, 1.6f);
+            Gizmos.line(c.add(c0, s0, 0.0), c.add(c1, s1, 0.0), 0x883B82F6, 1.6f);
+        }
+
+        // Center handle cube + Red X / Green Y / Blue Z translation arrows
+        boolean centerHot = ClientBlueprintPreview.isDraggingCenter() || ClientBlueprintPreview.isHoveredCenter();
+        int centerFill = centerHot ? 0xEEFFE066 : 0xEEFFFFFF;
+        int centerStroke = centerHot ? 0xFFFFE066 : 0xFFFFFFFF;
+        AABB centerCube = new AABB(
+                center[0] - cubeHalf, center[1] - cubeHalf, center[2] - cubeHalf,
+                center[0] + cubeHalf, center[1] + cubeHalf, center[2] + cubeHalf);
+        Gizmos.cuboid(centerCube, GizmoStyle.strokeAndFill(centerStroke, 1.6f, centerFill)).setAlwaysOnTop();
+
+        SelectionGizmoMath.Axis hotAxis = ClientBlueprintPreview.draggingAxis() != null
+                ? ClientBlueprintPreview.draggingAxis()
+                : ClientBlueprintPreview.hoveredAxis();
+        for (SelectionGizmoMath.Axis axis : SelectionGizmoMath.Axis.values()) {
+            double[] dir = TransformGizmoMath.axisUnit(axis);
+            Vec3 end = c.add(dir[0] * arrowLen, dir[1] * arrowLen, dir[2] * arrowLen);
+            boolean hot = axis == hotAxis;
+            int color = axisColor(axis, hot);
+            float width = hot ? 5.2f : 3.5f;
+            Gizmos.arrow(c, end, color, width).setAlwaysOnTop();
+        }
     }
 
     private static void emitDatumPlaneGrid(

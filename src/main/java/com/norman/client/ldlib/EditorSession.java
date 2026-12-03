@@ -8,6 +8,7 @@ import com.lowdragmc.lowdraglib2.gui.ui.elements.TextField;
 import com.norman.client.EditorClientNetwork;
 import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.tool.ClientBlockPalette;
+import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
@@ -109,6 +110,7 @@ public final class EditorSession {
         EditorCameraController.resetViewMode();
         EditorTools.reset();
         ClientHistoryManager.reset();
+        ClientBlueprintPreview.resetSessionState();
         ClientBlockPalette.disarmEyedropper();
         guiScaleTicks = 0;
         // A 4K window on GUI scale auto ends up around scale 6 (480x300 GUI px), which leaves the
@@ -164,6 +166,7 @@ public final class EditorSession {
         // camera is already the player again.
         EditorTools.reset();
         ClientHistoryManager.reset();
+        ClientBlueprintPreview.resetSessionState();
         ClientBlockPalette.disarmEyedropper();
         ClientSelectionState.reset();
         LdlibImeBridge.reset(client);
@@ -203,6 +206,7 @@ public final class EditorSession {
         openedLevel = null;
         EditorTools.reset();
         ClientEditorState.reset();
+        ClientBlueprintPreview.resetSessionState();
         ClientSelectionState.reset();
         LdlibImeBridge.reset(client);
         EditorViewport.resetWithoutRestore();
@@ -238,6 +242,7 @@ public final class EditorSession {
             window = null;
             openedLevel = null;
             EditorTools.reset();
+            ClientBlueprintPreview.resetSessionState();
             ClientSelectionState.reset();
             LdlibImeBridge.reset(client);
             EditorViewport.setPresentationRect(null);

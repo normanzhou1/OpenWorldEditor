@@ -4,6 +4,7 @@ import com.norman.client.EditorClientNetwork;
 import com.norman.client.EditorKeybinds;
 import com.norman.client.ldlib.EditorSession;
 import com.norman.client.ldlib.LdlibImeBridge;
+import com.norman.client.viewport.BlueprintPreviewRenderer;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorSelectionRenderer;
 import net.minecraft.client.Minecraft;
@@ -31,6 +32,7 @@ public class OpenWorldEditorClient {
         NeoForge.EVENT_BUS.addListener(OpenWorldEditorClient::onClientTick);
         NeoForge.EVENT_BUS.addListener(OpenWorldEditorClient::onClientLoggingOut);
         NeoForge.EVENT_BUS.addListener(EditorSelectionRenderer::onExtractLevelRenderState);
+        NeoForge.EVENT_BUS.addListener(BlueprintPreviewRenderer::onSubmitCustomGeometry);
         NeoForge.EVENT_BUS.addListener(LdlibImeBridge::onScreenPreedit);
         NeoForge.EVENT_BUS.addListener(LdlibImeBridge::onScreenRenderPost);
     }

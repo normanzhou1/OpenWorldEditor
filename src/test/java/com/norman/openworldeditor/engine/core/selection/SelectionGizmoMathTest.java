@@ -83,4 +83,50 @@ class SelectionGizmoMathTest {
                 initial, SelectionGizmoMath.Corner.MAX, SelectionGizmoMath.Axis.X, -8);
         assertEquals(new BlockBox(7, 20, 30, 10, 25, 35), flipped);
     }
+
+    @Test
+    void allEightCornersResizeAlongOwnFacesAndOppositeMatches() {
+        BlockBox box = new BlockBox(10, 20, 30, 14, 24, 34);
+        assertEquals(8, SelectionGizmoMath.Corner.values().length);
+
+        SelectionGizmoMath.Corner mixed = SelectionGizmoMath.Corner.MAX_X_MIN_Y_MAX_Z;
+        assertEquals(SelectionGizmoMath.Corner.MIN_X_MAX_Y_MIN_Z, mixed.opposite());
+        assertArrayEquals(new double[]{15.0, 20.0, 35.0},
+                SelectionGizmoMath.cornerWorldPos(box, mixed), 1.0e-9);
+        assertArrayEquals(new double[]{1.0, 0.0, 0.0},
+                SelectionGizmoMath.axisDirection(mixed, SelectionGizmoMath.Axis.X), 1.0e-9);
+        assertArrayEquals(new double[]{0.0, -1.0, 0.0},
+                SelectionGizmoMath.axisDirection(mixed, SelectionGizmoMath.Axis.Y), 1.0e-9);
+        assertArrayEquals(new double[]{0.0, 0.0, 1.0},
+                SelectionGizmoMath.axisDirection(mixed, SelectionGizmoMath.Axis.Z), 1.0e-9);
+
+        // Pulling Y arrow (+2 outward -> -Y) expands minY downward from 20 to 18 while keeping maxX/maxZ
+        BlockBox yExpanded = SelectionGizmoMath.resizeCorner(box, mixed, SelectionGizmoMath.Axis.Y, 2);
+        assertEquals(new BlockBox(10, 18, 30, 14, 24, 34), yExpanded);
+        // Pulling X arrow (+3 outward -> +X) expands maxX from 14 to 17
+        BlockBox xExpanded = SelectionGizmoMath.resizeCorner(box, mixed, SelectionGizmoMath.Axis.X, 3);
+        assertEquals(new BlockBox(10, 20, 30, 17, 24, 34), xExpanded);
+    }
+
+    @Test
+    void centerAndSizeRoundTripAndRotate90() {
+        // Test positive, negative, odd and even dimensions
+        BlockBox odd = SelectionGizmoMath.fromCenterAndSize(-5, 64, 12, 5, 3, 7);
+        assertEquals(5, odd.sizeX());
+        assertEquals(3, odd.sizeY());
+        assertEquals(7, odd.sizeZ());
+        assertArrayEquals(new int[]{-5, 64, 12}, SelectionGizmoMath.centerBlock(odd));
+
+        BlockBox even = SelectionGizmoMath.fromCenterAndSize(10, 70, -4, 4, 2, 6);
+        assertEquals(4, even.sizeX());
+        assertEquals(2, even.sizeY());
+        assertEquals(6, even.sizeZ());
+        assertArrayEquals(new int[]{10, 70, -4}, SelectionGizmoMath.centerBlock(even));
+
+        BlockBox rotated = SelectionGizmoMath.rotateBox90(even);
+        assertEquals(6, rotated.sizeX());
+        assertEquals(2, rotated.sizeY());
+        assertEquals(4, rotated.sizeZ());
+        assertArrayEquals(new int[]{10, 70, -4}, SelectionGizmoMath.centerBlock(rotated));
+    }
 }

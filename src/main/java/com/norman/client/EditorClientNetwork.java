@@ -2,27 +2,39 @@ package com.norman.client;
 
 import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.ldlib.EditorSession;
+import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.openworldeditor.engine.core.blueprint.BlockStateId;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
+import com.norman.openworldeditor.engine.core.volume.MirrorAxis;
+import com.norman.openworldeditor.engine.core.volume.Rotation90;
 import com.norman.openworldeditor.engine.core.world.PlanarizeOptions;
 import com.norman.openworldeditor.network.NeoForgeNetwork;
 import com.norman.openworldeditor.network.protocol.ClearSelectionPayload;
+import com.norman.openworldeditor.network.protocol.ClipboardCapturePayload;
+import com.norman.openworldeditor.network.protocol.ClipboardSyncPayload;
 import com.norman.openworldeditor.network.protocol.EditorProtocol;
 import com.norman.openworldeditor.network.protocol.EnterEditorPayload;
 import com.norman.openworldeditor.network.protocol.ExitEditorPayload;
 import com.norman.openworldeditor.network.protocol.FillSelectionPayload;
 import com.norman.openworldeditor.network.protocol.HistoryReplayPayload;
+import com.norman.openworldeditor.network.protocol.PasteClipboardPayload;
 import com.norman.openworldeditor.network.protocol.PlanarizePayload;
 import com.norman.openworldeditor.network.protocol.SelectionBoxPayload;
 import com.norman.openworldeditor.network.protocol.SelectionCornerPayload;
+import com.norman.openworldeditor.network.protocol.UploadBlueprintPayload;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.neoforged.neoforge.client.network.ClientPacketDistributor;
 
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicInteger;
+
 /**
- * Client-side network bridge for editor protocol v5.
+ * Client-side network bridge for editor protocol v7.
  */
 public final class EditorClientNetwork {
+
+    private static final AtomicInteger NEXT_UPLOAD_ID = new AtomicInteger(1);
 
     private EditorClientNetwork() {
     }
@@ -35,6 +47,8 @@ public final class EditorClientNetwork {
                 ClientHistoryManager::onSelectionStatePacket);
         NeoForgeNetwork.setClientBlockEditListener(
                 payload -> ClientHistoryManager.onBlockEditResult(Minecraft.getInstance(), payload));
+        NeoForgeNetwork.setClientClipboardSyncListener(
+                payload -> ClientBlueprintPreview.onClipboardSyncChunk(Minecraft.getInstance(), payload));
     }
 
     /** Sends an enter-editor handshake carrying {@link EditorProtocol#VERSION}. */
@@ -111,5 +125,50 @@ public final class EditorClientNetwork {
             return;
         }
         ClientPacketDistributor.sendToServer(new HistoryReplayPayload(undo, txIds));
+    }
+
+    /** Requests clipboard capture (copy / cut / move) from the active server selection. */
+    public static void sendClipboardCapture(ClipboardCapturePayload.Mode mode, boolean smartCopy) {
+        if (Minecraft.getInstance().getConnection() == null) {
+            return;
+        }
+        ClientPacketDistributor.sendToServer(new ClipboardCapturePayload(mode, smartCopy));
+    }
+
+    /** Requests a transformed 2PC paste or atomic move from the active server clipboard. */
+    public static void sendPasteClipboard(
+            int destX,
+            int destY,
+            int destZ,
+            MirrorAxis mirror,
+            Rotation90 rotation,
+            boolean pasteAir,
+            boolean keepExisting,
+            boolean smartCopy,
+            boolean moveFromSource,
+            boolean selectAfter) {
+        if (Minecraft.getInstance().getConnection() == null) {
+            return;
+        }
+        ClientPacketDistributor.sendToServer(new PasteClipboardPayload(
+                destX, destY, destZ, mirror, rotation,
+                pasteAir, keepExisting, smartCopy, moveFromSource, selectAfter));
+    }
+
+    /** Uploads serialized {@code .indbp} bytes in chunks so the server holds the loaded blueprint. */
+    public static void uploadBlueprint(String name, byte[] bytes) {
+        if (Minecraft.getInstance().getConnection() == null || bytes == null || bytes.length == 0) {
+            return;
+        }
+        int transferId = NEXT_UPLOAD_ID.getAndIncrement();
+        int maxChunk = ClipboardSyncPayload.MAX_CHUNK_BYTES;
+        int chunkCount = Math.max(1, (bytes.length + maxChunk - 1) / maxChunk);
+        for (int i = 0; i < chunkCount; i++) {
+            int from = i * maxChunk;
+            int to = Math.min(bytes.length, from + maxChunk);
+            byte[] slice = Arrays.copyOfRange(bytes, from, to);
+            ClientPacketDistributor.sendToServer(new UploadBlueprintPayload(
+                    transferId, i, chunkCount, name, slice));
+        }
     }
 }

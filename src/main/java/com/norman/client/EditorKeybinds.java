@@ -3,7 +3,9 @@ package com.norman.client;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.ldlib.EditorSession;
+import com.norman.client.tool.BoxSelectTool;
 import com.norman.client.tool.ClientBlockPalette;
+import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorViewport;
 import com.norman.openworldeditor.network.protocol.ClientSelectionState;
@@ -39,6 +41,18 @@ public final class EditorKeybinds {
     private static boolean fillWasDown;
     private static boolean undoWasDown;
     private static boolean redoWasDown;
+    private static boolean copyWasDown;
+    private static boolean cutWasDown;
+    private static boolean pasteWasDown;
+    private static boolean moveWasDown;
+    private static boolean rotateWasDown;
+    private static boolean mirrorWasDown;
+    private static boolean nudgeNegXWasDown;
+    private static boolean nudgePosXWasDown;
+    private static boolean nudgeNegZWasDown;
+    private static boolean nudgePosZWasDown;
+    private static boolean nudgeUpWasDown;
+    private static boolean nudgeDownWasDown;
 
     private EditorKeybinds() {
     }
@@ -149,18 +163,26 @@ public final class EditorKeybinds {
         boolean downEnter = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_ENTER)
                 || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_KP_ENTER);
         if (downEnter && !lockSelectionWasDown) {
-            EditorTools.BOX_SELECT.toggleSelectionLock();
+            if (ClientBlueprintPreview.isPreviewActive()) {
+                ClientBlueprintPreview.confirm(client, false, false);
+            } else {
+                EditorTools.BOX_SELECT.toggleSelectionLock();
+            }
         }
         lockSelectionWasDown = downEnter;
 
         boolean downClear = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_DELETE)
                 || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_BACKSPACE);
         if (downClear && !clearSelectionWasDown) {
-            boolean hasAnySelection = EditorTools.BOX_SELECT.liveDisplayBox() != null
-                    || ClientSelectionState.current().present()
-                    || !ClientSelectionState.current().note().isEmpty();
-            if (hasAnySelection) {
-                EditorTools.BOX_SELECT.clearSelection();
+            if (ClientBlueprintPreview.isPreviewActive()) {
+                ClientBlueprintPreview.cancel();
+            } else {
+                boolean hasAnySelection = EditorTools.BOX_SELECT.liveDisplayBox() != null
+                        || ClientSelectionState.current().present()
+                        || !ClientSelectionState.current().note().isEmpty();
+                if (hasAnySelection) {
+                    EditorTools.BOX_SELECT.clearSelection();
+                }
             }
         }
         clearSelectionWasDown = downClear;
@@ -172,6 +194,11 @@ public final class EditorKeybinds {
             fillWasDown = false;
             undoWasDown = false;
             redoWasDown = false;
+            copyWasDown = false;
+            cutWasDown = false;
+            pasteWasDown = false;
+            moveWasDown = false;
+            resetPreviewTransformKeyState();
             return;
         }
         var window = client.getWindow();
@@ -206,5 +233,119 @@ public final class EditorKeybinds {
             ClientHistoryManager.redo(client);
         }
         redoWasDown = downRedo;
+
+        boolean downCopy = ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_C);
+        if (downCopy && !copyWasDown) {
+            ClientBlueprintPreview.requestCopy(client);
+        }
+        copyWasDown = downCopy;
+
+        boolean downCut = ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_X);
+        if (downCut && !cutWasDown) {
+            ClientBlueprintPreview.requestCut(client);
+        }
+        cutWasDown = downCut;
+
+        boolean downMove = ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_M);
+        if (downMove && !moveWasDown) {
+            ClientBlueprintPreview.requestMove(client);
+        }
+        moveWasDown = downMove;
+
+        boolean downPaste = ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_V);
+        if (downPaste && !pasteWasDown) {
+            ClientBlueprintPreview.enterPastePreview(client);
+        }
+        pasteWasDown = downPaste;
+
+        boolean previewActive = ClientBlueprintPreview.isPreviewActive();
+        boolean selectionCenterActive = !previewActive
+                && EditorTools.active() == EditorTools.BOX_SELECT
+                && EditorTools.BOX_SELECT.activeHandle() == BoxSelectTool.ActiveHandle.CENTER
+                && EditorTools.BOX_SELECT.liveDisplayBox() != null
+                && !EditorTools.BOX_SELECT.isSelectionLocked();
+
+        if (!previewActive && !selectionCenterActive) {
+            resetPreviewTransformKeyState();
+            return;
+        }
+
+        boolean downR = !ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_R);
+        if (downR && !rotateWasDown) {
+            if (previewActive) {
+                if (shiftDown) {
+                    ClientBlueprintPreview.rotateCcw90();
+                } else {
+                    ClientBlueprintPreview.rotateCw90();
+                }
+            } else {
+                EditorTools.BOX_SELECT.rotateSelectionBox90(client);
+            }
+        }
+        rotateWasDown = downR;
+
+        boolean downF = !ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_F);
+        if (downF && !mirrorWasDown) {
+            if (previewActive) {
+                if (shiftDown) {
+                    ClientBlueprintPreview.mirrorZ();
+                } else {
+                    ClientBlueprintPreview.mirrorX();
+                }
+            } else {
+                ClientBlueprintPreview.requestMoveWithTransform(
+                        client,
+                        shiftDown
+                                ? ClientBlueprintPreview.PostCaptureAction.MIRROR_Z
+                                : ClientBlueprintPreview.PostCaptureAction.MIRROR_X);
+            }
+        }
+        mirrorWasDown = downF;
+
+        if (!previewActive) {
+            nudgeNegXWasDown = false;
+            nudgePosXWasDown = false;
+            nudgeNegZWasDown = false;
+            nudgePosZWasDown = false;
+            nudgeUpWasDown = false;
+            nudgeDownWasDown = false;
+            return;
+        }
+
+        int step = shiftDown ? 4 : 1;
+        boolean dLeft = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT);
+        if (dLeft && !nudgeNegXWasDown) ClientBlueprintPreview.nudge(-step, 0, 0);
+        nudgeNegXWasDown = dLeft;
+
+        boolean dRight = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT);
+        if (dRight && !nudgePosXWasDown) ClientBlueprintPreview.nudge(step, 0, 0);
+        nudgePosXWasDown = dRight;
+
+        boolean dUp = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_UP);
+        if (dUp && !nudgeNegZWasDown) ClientBlueprintPreview.nudge(0, 0, -step);
+        nudgeNegZWasDown = dUp;
+
+        boolean dDown = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_DOWN);
+        if (dDown && !nudgePosZWasDown) ClientBlueprintPreview.nudge(0, 0, step);
+        nudgePosZWasDown = dDown;
+
+        boolean dPgUp = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_PAGE_UP);
+        if (dPgUp && !nudgeUpWasDown) ClientBlueprintPreview.nudge(0, step, 0);
+        nudgeUpWasDown = dPgUp;
+
+        boolean dPgDn = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_PAGE_DOWN);
+        if (dPgDn && !nudgeDownWasDown) ClientBlueprintPreview.nudge(0, -step, 0);
+        nudgeDownWasDown = dPgDn;
+    }
+
+    private static void resetPreviewTransformKeyState() {
+        rotateWasDown = false;
+        mirrorWasDown = false;
+        nudgeNegXWasDown = false;
+        nudgePosXWasDown = false;
+        nudgeNegZWasDown = false;
+        nudgePosZWasDown = false;
+        nudgeUpWasDown = false;
+        nudgeDownWasDown = false;
     }
 }

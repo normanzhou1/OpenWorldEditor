@@ -12,6 +12,7 @@ import com.norman.client.ldlib.ui.SimpleMenuTab;
 import com.norman.client.ldlib.ui.StatusBarView;
 import com.norman.client.ldlib.ui.ToolBarView;
 import com.norman.client.tool.ClientBlockPalette;
+import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import net.minecraft.client.Minecraft;
@@ -131,6 +132,24 @@ public class ViewportEditor extends Editor {
                     () -> ClientHistoryManager.undo(Minecraft.getInstance()));
             menu.leaf(Component.literal("重做 (Ctrl+Y)"),
                     () -> ClientHistoryManager.redo(Minecraft.getInstance()));
+            menu.leaf(Component.literal("复制选区 (Ctrl+C)"),
+                    () -> ClientBlueprintPreview.requestCopy(Minecraft.getInstance()));
+            menu.leaf(Component.literal("剪切选区 (Ctrl+X)"),
+                    () -> ClientBlueprintPreview.requestCut(Minecraft.getInstance()));
+            menu.leaf(Component.literal("移动选区 (Ctrl+M)"),
+                    () -> ClientBlueprintPreview.requestMove(Minecraft.getInstance()));
+            menu.leaf(Component.literal("粘贴预览 (Ctrl+V)"),
+                    () -> ClientBlueprintPreview.enterPastePreview(Minecraft.getInstance()));
+            menu.leaf(Component.literal("保存蓝图 (.indbp)"), () -> {
+                if (cameraView != null) {
+                    cameraView.openSaveBlueprintDialog();
+                }
+            });
+            menu.leaf(Component.literal("加载蓝图 (.indbp)"), () -> {
+                if (cameraView != null) {
+                    cameraView.openLoadBlueprintDialog();
+                }
+            });
             menu.leaf(Component.literal("填充选区 (Ctrl+F)"),
                     () -> ClientBlockPalette.requestFillSelection(Minecraft.getInstance()));
             menu.leaf(Component.literal("一键平整视野绿网"),
@@ -157,6 +176,8 @@ public class ViewportEditor extends Editor {
                     () -> EditorCameraController.setViewMode(EditorCameraController.ViewMode.LEFT));
             menu.leaf(Component.literal("右侧视图"),
                     () -> EditorCameraController.setViewMode(EditorCameraController.ViewMode.RIGHT));
+            menu.leaf(Component.literal("显示 / 隐藏基准平面"),
+                    () -> EditorTools.FOUNDATION.toggleGridVisible(Minecraft.getInstance()));
         });
         addMenu(Component.literal("工具"), menu -> {
             menu.leaf(Component.literal("相机移动 (1)"), () -> EditorTools.select(EditorTools.CAMERA_MOVE));
@@ -169,6 +190,19 @@ public class ViewportEditor extends Editor {
 
     private void addMenu(Component name, Consumer<TreeBuilder.Menu> builder) {
         menuContainer.addChildren(new SimpleMenuTab(this, name, builder).createMenuTab());
+    }
+
+    /**
+     * Suppresses LDLib2's default global editor shortcuts (notably {@code Ctrl+M} maximize pane
+     * and {@code Ctrl+S/O/W}) so {@link com.norman.client.EditorKeybinds} exclusively owns editor keys.
+     */
+    @Override
+    protected void initKeymap() {
+    }
+
+    @Override
+    protected boolean toggleFocusedPaneMaximized() {
+        return false;
     }
 
     // The default inspector/history/resource views are not placed yet: there is nothing to inspect

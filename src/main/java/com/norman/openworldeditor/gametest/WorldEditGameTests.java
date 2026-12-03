@@ -1,21 +1,27 @@
 package com.norman.openworldeditor.gametest;
 
 import com.norman.OpenWorldEditor;
+import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
+import com.norman.openworldeditor.engine.core.volume.HorizontalTransform;
+import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
 import com.norman.openworldeditor.engine.core.world.ExecutionContext;
 import com.norman.openworldeditor.engine.core.world.FoundationFillMode;
 import com.norman.openworldeditor.engine.core.world.PlanarizeOptions;
 import com.norman.openworldeditor.engine.world.BlockEditRecord;
+import com.norman.openworldeditor.engine.world.BlockStateTransformHelper;
 import com.norman.openworldeditor.engine.world.EditTaskScheduler;
 import com.norman.openworldeditor.engine.world.ServerHistoryStore;
 import com.norman.openworldeditor.engine.world.WorldEditJob;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.FunctionGameTestInstance;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.TestData;
 import net.minecraft.gametest.framework.TestEnvironmentDefinition;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
@@ -27,6 +33,8 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.event.RegisterGameTestsEvent;
@@ -57,6 +65,10 @@ public final class WorldEditGameTests {
             fnKey("foundation_deck_and_pillars");
     private static final ResourceKey<Consumer<GameTestHelper>> TWO_PHASE_ROLLBACK_FN =
             fnKey("two_phase_rollback_zero_drops");
+    private static final ResourceKey<Consumer<GameTestHelper>> CLIPBOARD_ROTATE_MIRROR_SMART_COPY_FN =
+            fnKey("clipboard_rotate_mirror_smart_copy");
+    private static final ResourceKey<Consumer<GameTestHelper>> ATOMIC_MOVE_OVERLAP_AND_UNDO_FN =
+            fnKey("atomic_move_overlap_and_undo");
 
     static {
         TEST_FUNCTIONS.register(LARGE_FILL_AND_UNDO_FN.identifier().getPath(),
@@ -67,6 +79,10 @@ public final class WorldEditGameTests {
                 () -> WorldEditGameTests::foundationDeckAndPillars);
         TEST_FUNCTIONS.register(TWO_PHASE_ROLLBACK_FN.identifier().getPath(),
                 () -> WorldEditGameTests::twoPhaseRollbackZeroDrops);
+        TEST_FUNCTIONS.register(CLIPBOARD_ROTATE_MIRROR_SMART_COPY_FN.identifier().getPath(),
+                () -> WorldEditGameTests::clipboardRotateMirrorSmartCopy);
+        TEST_FUNCTIONS.register(ATOMIC_MOVE_OVERLAP_AND_UNDO_FN.identifier().getPath(),
+                () -> WorldEditGameTests::atomicMoveOverlapAndUndo);
     }
 
     private WorldEditGameTests() {
@@ -88,6 +104,8 @@ public final class WorldEditGameTests {
         registerFunctionTest(event, FOUNDATION_SOLID_FN, data);
         registerFunctionTest(event, FOUNDATION_PILLARS_FN, data);
         registerFunctionTest(event, TWO_PHASE_ROLLBACK_FN, data);
+        registerFunctionTest(event, CLIPBOARD_ROTATE_MIRROR_SMART_COPY_FN, data);
+        registerFunctionTest(event, ATOMIC_MOVE_OVERLAP_AND_UNDO_FN, data);
     }
 
     private static void registerFunctionTest(
@@ -398,6 +416,205 @@ public final class WorldEditGameTests {
                     assertNoItemDrops(helper, level, region, "after 2PC rollback");
                     helper.assertTrue(ServerHistoryStore.find(playerId, res.txId()).isEmpty(),
                             "Failed 2PC transaction must not record history");
+                    ServerHistoryStore.clearPlayer(playerId);
+                })
+                .thenSucceed();
+    }
+
+    private static void clipboardRotateMirrorSmartCopy(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ServerHistoryStore.clearPlayer(playerId);
+
+        BlockPos srcMin = helper.absolutePos(new BlockPos(0, 2, 0));
+        BlockPos srcMax = helper.absolutePos(new BlockPos(2, 2, 1));
+        BlockBox srcBox = BlockBox.between(
+                srcMin.getX(), srcMin.getY(), srcMin.getZ(),
+                srcMax.getX(), srcMax.getY(), srcMax.getZ());
+
+        BlockPos srcStairPos = helper.absolutePos(new BlockPos(0, 2, 0));
+        BlockPos srcChestPos = helper.absolutePos(new BlockPos(2, 2, 1));
+        level.setBlock(srcStairPos,
+                Blocks.OAK_STAIRS.defaultBlockState().setValue(StairBlock.FACING, Direction.NORTH),
+                Block.UPDATE_CLIENTS);
+        level.setBlock(srcChestPos, Blocks.CHEST.defaultBlockState(), Block.UPDATE_CLIENTS);
+        setSingleChestItem(level, srcChestPos, Items.DIAMOND, 64);
+
+        PalettedVolume<BlockState, CompoundTag> captured =
+                WorldEditJob.captureSelection(level, srcBox, CopyStrategy.SMART_COPY);
+        HorizontalTransform tx = HorizontalTransform.IDENTITY.rotateCw90().mirrorWorldZ();
+        PalettedVolume<BlockState, CompoundTag> transformed =
+                BlockStateTransformHelper.transformVolume(captured, tx, CopyStrategy.SMART_COPY);
+
+        // Ensure destination 2x1x3 region is clean air before pasting.
+        BlockPos destOrigin = helper.absolutePos(new BlockPos(4, 2, 0));
+        BlockBox destBox = BlockBox.between(
+                destOrigin.getX(), destOrigin.getY(), destOrigin.getZ(),
+                destOrigin.getX() + transformed.sizeX() - 1,
+                destOrigin.getY() + transformed.sizeY() - 1,
+                destOrigin.getZ() + transformed.sizeZ() - 1);
+        for (int z = destBox.minZ(); z <= destBox.maxZ(); z++) {
+            for (int x = destBox.minX(); x <= destBox.maxX(); x++) {
+                level.setBlock(new BlockPos(x, destOrigin.getY(), z),
+                        Blocks.AIR.defaultBlockState(), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+            }
+        }
+
+        AtomicReference<JobOutcome> pasteResult = new AtomicReference<>();
+        EditTaskScheduler.enqueuePasteOrMove(
+                ExecutionContext.creative(playerId),
+                level,
+                destOrigin,
+                transformed,
+                null,
+                false,
+                false,
+                "gametest smart copy paste",
+                (ok, txId, aff, bytes, msg) -> pasteResult.set(new JobOutcome(ok, txId, aff, msg)));
+
+        AtomicReference<JobOutcome> undoResult = new AtomicReference<>();
+        // (0,0,0) in 3x1x2 -> CW90 -> (1,0,0) -> MirrorZ in 2x1x3 -> (1,0,2)
+        BlockPos destStairPos = destOrigin.offset(1, 0, 2);
+        // (2,0,1) in 3x1x2 -> CW90 -> (0,0,2) -> MirrorZ in 2x1x3 -> (0,0,0)
+        BlockPos destChestPos = destOrigin.offset(0, 0, 0);
+
+        helper.startSequence()
+                .thenWaitUntil(() -> {
+                    JobOutcome paste = pasteResult.get();
+                    helper.assertTrue(paste != null, "Paste job did not finish");
+                    helper.assertTrue(paste.success(), "Paste failed: " + paste.message());
+
+                    BlockState stairState = level.getBlockState(destStairPos);
+                    helper.assertTrue(stairState.is(Blocks.OAK_STAIRS),
+                            "Expected oak stairs at " + destStairPos + ", got " + stairState);
+                    helper.assertTrue(stairState.getValue(StairBlock.FACING) == Direction.EAST,
+                            "Expected stair facing EAST after CW90+MirrorZ, got "
+                                    + stairState.getValue(StairBlock.FACING));
+
+                    helper.assertTrue(level.getBlockState(destChestPos).is(Blocks.CHEST),
+                            "Expected pasted chest at " + destChestPos);
+                    if (!(level.getBlockEntity(destChestPos) instanceof Container chest)) {
+                        helper.fail("Missing pasted chest BE at " + destChestPos);
+                        return;
+                    }
+                    helper.assertTrue(chest.isEmpty(),
+                            "Expected SMART_COPY to strip chest contents, found non-empty chest");
+                    assertNoItemDrops(helper, level, destBox, "after SMART_COPY paste");
+
+                    BlockEditRecord record = ServerHistoryStore.find(playerId, paste.txId()).orElse(null);
+                    helper.assertTrue(record != null, "Missing paste history record");
+                    EditTaskScheduler.enqueueReplayBatch(
+                            ExecutionContext.creative(playerId),
+                            level,
+                            List.of(record),
+                            true,
+                            (ok, txId, aff, bytes, msg) -> undoResult.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> {
+                    JobOutcome undo = undoResult.get();
+                    helper.assertTrue(undo != null, "Paste undo did not finish");
+                    helper.assertTrue(undo.success(), "Paste undo failed: " + undo.message());
+                    helper.assertTrue(level.getBlockState(destStairPos).isAir(),
+                            "Dest stair should revert to air on undo");
+                    helper.assertTrue(level.getBlockState(destChestPos).isAir(),
+                            "Dest chest should revert to air on undo");
+                    assertNoItemDrops(helper, level, destBox, "after paste undo");
+                    ServerHistoryStore.clearPlayer(playerId);
+                })
+                .thenSucceed();
+    }
+
+    private static void atomicMoveOverlapAndUndo(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ServerHistoryStore.clearPlayer(playerId);
+
+        BlockPos srcMin = helper.absolutePos(new BlockPos(0, 2, 0));
+        BlockPos srcMax = helper.absolutePos(new BlockPos(2, 3, 2));
+        BlockBox srcBox = BlockBox.between(
+                srcMin.getX(), srcMin.getY(), srcMin.getZ(),
+                srcMax.getX(), srcMax.getY(), srcMax.getZ());
+
+        // Clear a generous 6x3x6 footprint, then build a 3x2x3 planks+chest platform.
+        for (int dy = 2; dy <= 3; dy++) {
+            for (int dz = 0; dz <= 5; dz++) {
+                for (int dx = 0; dx <= 5; dx++) {
+                    level.setBlock(helper.absolutePos(new BlockPos(dx, dy, dz)),
+                            Blocks.AIR.defaultBlockState(), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+                }
+            }
+        }
+        for (int dz = 0; dz <= 2; dz++) {
+            for (int dx = 0; dx <= 2; dx++) {
+                level.setBlock(helper.absolutePos(new BlockPos(dx, 2, dz)),
+                        Blocks.OAK_PLANKS.defaultBlockState(), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+            }
+        }
+        BlockPos srcChestPos = helper.absolutePos(new BlockPos(1, 3, 1));
+        level.setBlock(srcChestPos, Blocks.CHEST.defaultBlockState(), Block.UPDATE_CLIENTS);
+        setSingleChestItem(level, srcChestPos, Items.EMERALD, 32);
+
+        PalettedVolume<BlockState, CompoundTag> captured =
+                WorldEditJob.captureSelection(level, srcBox, CopyStrategy.FULL_DATA);
+
+        // Shift +2 on X and +1 on Z (overlaps source at x=2, z=1..2).
+        BlockPos destOrigin = srcMin.offset(2, 0, 1);
+        BlockBox unionBox = BlockBox.between(
+                srcMin.getX(), srcMin.getY(), srcMin.getZ(),
+                srcMin.getX() + 4, srcMin.getY() + 1, srcMin.getZ() + 3);
+        BlockPos vacatedCorner = helper.absolutePos(new BlockPos(0, 2, 0));
+        BlockPos movedChestPos = srcChestPos.offset(2, 0, 1);
+
+        AtomicReference<JobOutcome> moveResult = new AtomicReference<>();
+        EditTaskScheduler.enqueuePasteOrMove(
+                ExecutionContext.creative(playerId),
+                level,
+                destOrigin,
+                captured,
+                srcBox,
+                false,
+                false,
+                "gametest atomic move",
+                (ok, txId, aff, bytes, msg) -> moveResult.set(new JobOutcome(ok, txId, aff, msg)));
+
+        AtomicReference<JobOutcome> undoResult = new AtomicReference<>();
+        helper.startSequence()
+                .thenWaitUntil(() -> {
+                    JobOutcome move = moveResult.get();
+                    helper.assertTrue(move != null, "Atomic move job did not finish");
+                    helper.assertTrue(move.success(), "Atomic move failed: " + move.message());
+
+                    helper.assertTrue(level.getBlockState(vacatedCorner).isAir(),
+                            "Vacated source corner must become air after move");
+                    helper.assertTrue(level.getBlockState(srcChestPos).isAir(),
+                            "Original chest slot must be cleared after move");
+                    helper.assertTrue(level.getBlockState(movedChestPos).is(Blocks.CHEST),
+                            "Moved chest missing at " + movedChestPos);
+                    assertChestItemCount(helper, level, movedChestPos, Items.EMERALD, 32);
+                    assertNoItemDrops(helper, level, unionBox, "after atomic move");
+
+                    BlockEditRecord record = ServerHistoryStore.find(playerId, move.txId()).orElse(null);
+                    helper.assertTrue(record != null, "Missing atomic move history record");
+                    EditTaskScheduler.enqueueReplayBatch(
+                            ExecutionContext.creative(playerId),
+                            level,
+                            List.of(record),
+                            true,
+                            (ok, txId, aff, bytes, msg) -> undoResult.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> {
+                    JobOutcome undo = undoResult.get();
+                    helper.assertTrue(undo != null, "Atomic move undo did not finish");
+                    helper.assertTrue(undo.success(), "Atomic move undo failed: " + undo.message());
+
+                    helper.assertTrue(level.getBlockState(vacatedCorner).is(Blocks.OAK_PLANKS),
+                            "Original planks corner must be restored on single-step undo");
+                    helper.assertTrue(level.getBlockState(movedChestPos).isAir(),
+                            "Moved chest destination must revert to air on undo");
+                    helper.assertTrue(level.getBlockState(srcChestPos).is(Blocks.CHEST),
+                            "Original chest must be restored on single-step undo");
+                    assertChestItemCount(helper, level, srcChestPos, Items.EMERALD, 32);
+                    assertNoItemDrops(helper, level, unionBox, "after atomic move undo");
                     ServerHistoryStore.clearPlayer(playerId);
                 })
                 .thenSucceed();

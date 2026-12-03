@@ -8,6 +8,7 @@ import com.lowdragmc.lowdraglib2.gui.ui.elements.Slider;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
 import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.tool.ClientBlockPalette;
+import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
@@ -88,6 +89,10 @@ public class StatusBarView extends View {
             text = Component.literal("取色器激活：左键点击视口内方块进行采样");
         } else if (ClientHistoryManager.isServerBusy()) {
             text = Component.literal("正在执行世界编辑事务...");
+        } else if (ClientBlueprintPreview.isPreviewActive()) {
+            String modeName = ClientBlueprintPreview.isMoveMode() ? "[移动预览]" : "[放置预览]";
+            text = Component.literal(modeName
+                    + " · 拖动中心白块粗移 · 箭头轴移 · 绿环/R旋转 · F/Shift+F镜像 · Enter确认 · Del取消");
         } else {
             if (EditorTools.active() == EditorTools.BOX_SELECT && EditorTools.BOX_SELECT.isAirTargetMode()) {
                 long dist = Math.round(EditorTools.BOX_SELECT.airTargetDistance());

@@ -1,8 +1,11 @@
 package com.norman.openworldeditor.engine.world;
 
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
+import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
 import com.norman.openworldeditor.engine.core.world.ExecutionContext;
 import com.norman.openworldeditor.engine.core.world.PlanarizeOptions;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.common.NeoForge;
@@ -73,6 +76,30 @@ public final class EditTaskScheduler {
             WorldEditJob.CompletionListener listener) {
         WorldEditJob job = WorldEditJob.forPlanarize(
                 context, level, box, foundationState, options, summary, listener);
+        enqueue(context.playerId(), job);
+    }
+
+    /** Enqueues a 2PC blueprint paste or atomic move transaction. */
+    public static void enqueuePasteOrMove(
+            ExecutionContext context,
+            ServerLevel level,
+            BlockPos destOrigin,
+            PalettedVolume<BlockState, CompoundTag> pasteVolume,
+            BlockBox clearSourceBox,
+            boolean pasteAir,
+            boolean keepExisting,
+            String summary,
+            WorldEditJob.CompletionListener listener) {
+        WorldEditJob job = WorldEditJob.forPasteOrMove(
+                context,
+                level,
+                destOrigin,
+                pasteVolume,
+                clearSourceBox,
+                pasteAir,
+                keepExisting,
+                summary,
+                listener);
         enqueue(context.playerId(), job);
     }
 
