@@ -140,12 +140,12 @@ public class ViewportEditor extends Editor {
                     () -> ClientBlueprintPreview.requestMove(Minecraft.getInstance()));
             menu.leaf(Component.literal("粘贴预览 (Ctrl+V)"),
                     () -> ClientBlueprintPreview.enterPastePreview(Minecraft.getInstance()));
-            menu.leaf(Component.literal("保存蓝图 (.indbp)"), () -> {
+            menu.leaf(Component.literal("导出蓝图 (.indbp/.litematic/.nbt)"), () -> {
                 if (cameraView != null) {
                     cameraView.openSaveBlueprintDialog();
                 }
             });
-            menu.leaf(Component.literal("加载蓝图 (.indbp)"), () -> {
+            menu.leaf(Component.literal("导入蓝图 (.indbp/.litematic/.nbt)"), () -> {
                 if (cameraView != null) {
                     cameraView.openLoadBlueprintDialog();
                 }

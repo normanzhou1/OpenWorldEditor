@@ -43,6 +43,36 @@ class BlueprintStorageTest {
     }
 
     @Test
+    void savesListsAndLoadsIndbpLitematicAndVanillaNbtAcrossRoots() throws IOException {
+        BlockStateId air = BlockStateId.of("minecraft:air");
+        BlockStateId gold = BlockStateId.of("minecraft:gold_block");
+        PalettedVolume<BlockStateId, byte[]> vol = PalettedVolume.empty(2, 1, 2, air);
+        vol.set(0, 0, 0, gold);
+        vol.set(1, 0, 1, gold);
+
+        Path dirA = tempDir.resolve("blueprints");
+        Path dirB = tempDir.resolve("schematics").resolve("nested");
+
+        Path pIndbp = BlueprintStorage.save(dirA, new Blueprint(
+                BlueprintMetadata.of("本地工程", "N", 2, 1, 2, "26.2"), vol, List.of()), BlueprintFileFormat.INDBP);
+        Path pLite = BlueprintStorage.save(dirB, new Blueprint(
+                BlueprintMetadata.of("投影导出", "N", 2, 1, 2, "26.2"), vol, List.of()), BlueprintFileFormat.LITEMATIC);
+        Path pNbt = BlueprintStorage.save(dirA, new Blueprint(
+                BlueprintMetadata.of("原版结构", "N", 2, 1, 2, "26.2"), vol, List.of()), BlueprintFileFormat.VANILLA_NBT);
+
+        assertEquals("本地工程.indbp", pIndbp.getFileName().toString());
+        assertEquals("投影导出.litematic", pLite.getFileName().toString());
+        assertEquals("原版结构.nbt", pNbt.getFileName().toString());
+
+        List<BlueprintStorage.SavedEntry> entries = BlueprintStorage.listRoots(List.of(
+                new BlueprintStorage.SourceRoot(dirA, "蓝图库", 1),
+                new BlueprintStorage.SourceRoot(tempDir.resolve("schematics"), "schematics", 3)));
+        assertEquals(3, entries.size());
+        assertEquals(gold, BlueprintStorage.load(pLite).volume().get(1, 0, 1));
+        assertEquals(gold, BlueprintStorage.load(pNbt).volume().get(0, 0, 0));
+    }
+
+    @Test
     void rejectsTraversalAndBlankNames() {
         assertThrows(IllegalArgumentException.class, () -> BlueprintStorage.sanitizeName(".."));
         assertThrows(IllegalArgumentException.class, () -> BlueprintStorage.sanitizeName("   "));

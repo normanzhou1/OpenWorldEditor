@@ -164,4 +164,21 @@ public final class BlockStateTransformHelper {
         }
         return out;
     }
+
+    /** Counts non-air blocks in {@code blueprint} whose registry ID is not present locally. */
+    public static int countUnknownBlocks(Blueprint blueprint) {
+        if (blueprint == null) {
+            return 0;
+        }
+        PalettedVolume<BlockStateId, byte[]> src = blueprint.volume();
+        int missing = 0;
+        int total = src.volume();
+        for (int i = 0; i < total; i++) {
+            BlockStateId id = src.valueAt(i);
+            if (id != null && !id.isAir() && BlockStateCodecHelper.fromBlockStateId(id).isEmpty()) {
+                missing++;
+            }
+        }
+        return missing;
+    }
 }

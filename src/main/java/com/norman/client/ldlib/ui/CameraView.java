@@ -233,8 +233,8 @@ public class CameraView extends View {
                 configureActionButton(pastePreviewButton, "粘贴 (Ctrl+V)", 49,
                         () -> ClientBlueprintPreview.enterPastePreview(Minecraft.getInstance())));
         var row3 = twoButtonRow(
-                configureActionButton(saveBlueprintButton, "保存 .indbp", 49, this::openSaveBlueprintDialog),
-                configureActionButton(loadBlueprintButton, "加载 .indbp", 49, this::openLoadBlueprintDialog));
+                configureActionButton(saveBlueprintButton, "保存 / 导出", 49, this::openSaveBlueprintDialog),
+                configureActionButton(loadBlueprintButton, "加载 / 导入", 49, this::openLoadBlueprintDialog));
 
         content.addChildren(clipboardStatusLabel, clipboardBomLabel, row1, row2, row3);
         return content;

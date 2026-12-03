@@ -8,6 +8,7 @@ import com.norman.client.viewport.EditorViewport;
 import com.norman.client.viewport.ViewportPicking;
 import com.norman.openworldeditor.engine.core.blueprint.Blueprint;
 import com.norman.openworldeditor.engine.core.blueprint.BlueprintCodec;
+import com.norman.openworldeditor.engine.core.blueprint.BlueprintFileFormat;
 import com.norman.openworldeditor.engine.core.blueprint.BlueprintMetadata;
 import com.norman.openworldeditor.engine.core.blueprint.BlueprintStorage;
 import com.norman.openworldeditor.engine.core.blueprint.BomCalculator;
@@ -31,8 +32,11 @@ import net.minecraft.world.level.block.state.BlockState;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * Client-side controller for the active clipboard, 16³ ghost block preview, Axiom-style 3D
@@ -71,6 +75,8 @@ public final class ClientBlueprintPreview {
 
     private static PostCaptureAction pendingPostCaptureAction = PostCaptureAction.NONE;
     private static String pendingExportName;
+    private static BlueprintFileFormat pendingExportFormat = BlueprintFileFormat.INDBP;
+    private static BlueprintFileFormat lastSaveFormat = BlueprintFileFormat.INDBP;
 
     private static PalettedVolume<BlockState, CompoundTag> transformedCacheSource;
     private static HorizontalTransform transformedCacheTx;
@@ -216,9 +222,47 @@ public final class ClientBlueprintPreview {
         return draggingCenter || draggingAxis != null || draggingRotateRing;
     }
 
-    /** Directory {@code <gameDir>/openworldeditor/blueprints} where {@code .indbp} files live. */
+    /** Directory {@code <gameDir>/openworldeditor/blueprints} where exported files live. */
     public static Path blueprintsDirectory(Minecraft client) {
         return client.gameDirectory.toPath().resolve("openworldeditor").resolve("blueprints");
+    }
+
+    /** Directory {@code <gameDir>/schematics} used by Litematica. */
+    public static Path litematicaDirectory(Minecraft client) {
+        return client.gameDirectory.toPath().resolve("schematics");
+    }
+
+    /** Multi-root list scanned when opening the blueprint import/load dialog. */
+    public static List<BlueprintStorage.SourceRoot> blueprintSourceRoots(Minecraft client) {
+        List<BlueprintStorage.SourceRoot> roots = new ArrayList<>();
+        roots.add(new BlueprintStorage.SourceRoot(blueprintsDirectory(client), "蓝图库", 2));
+        roots.add(new BlueprintStorage.SourceRoot(litematicaDirectory(client), "schematics", 3));
+        Path savesDir = client.gameDirectory.toPath().resolve("saves");
+        if (Files.isDirectory(savesDir)) {
+            try (Stream<Path> worlds = Files.list(savesDir)) {
+                worlds.filter(Files::isDirectory).forEach(worldDir -> {
+                    Path generatedDir = worldDir.resolve("generated");
+                    if (!Files.isDirectory(generatedDir)) {
+                        return;
+                    }
+                    try (Stream<Path> namespaces = Files.list(generatedDir)) {
+                        namespaces.filter(Files::isDirectory).forEach(nsDir -> {
+                            Path structuresDir = nsDir.resolve("structures");
+                            if (Files.isDirectory(structuresDir)) {
+                                roots.add(new BlueprintStorage.SourceRoot(structuresDir, "原版结构", 2));
+                            }
+                        });
+                    } catch (IOException ignored) {
+                    }
+                });
+            } catch (IOException ignored) {
+            }
+        }
+        return List.copyOf(roots);
+    }
+
+    public static BlueprintFileFormat lastSaveFormat() {
+        return lastSaveFormat;
     }
 
     public static void requestCopy(Minecraft client) {
@@ -252,12 +296,20 @@ public final class ClientBlueprintPreview {
 
     /** Exports the active selection directly to {@code .indbp} without overwriting the clipboard. */
     public static boolean requestSaveSelection(Minecraft client, String name) {
+        return requestSaveSelection(client, name, BlueprintFileFormat.INDBP);
+    }
+
+    /** Exports the active selection directly to {@code format} without overwriting the clipboard. */
+    public static boolean requestSaveSelection(Minecraft client, String name, BlueprintFileFormat format) {
         if (!hasSelection()) {
             if (client != null && client.player != null) {
                 client.player.sendOverlayMessage(Component.literal("请先框定选区后再保存蓝图"));
             }
             return false;
         }
+        BlueprintFileFormat effective = format == null ? BlueprintFileFormat.INDBP : format;
+        lastSaveFormat = effective;
+        pendingExportFormat = effective;
         pendingExportName = (name == null || name.isBlank()) ? "选区蓝图" : name.trim();
         EditorClientNetwork.sendClipboardCapture(ClipboardCapturePayload.Mode.EXPORT_SELECTION, smartCopy);
         return true;
@@ -307,8 +359,10 @@ public final class ClientBlueprintPreview {
                 String exportName = (pendingExportName != null && !pendingExportName.isBlank())
                         ? pendingExportName
                         : payload.name();
+                BlueprintFileFormat exportFormat = pendingExportFormat;
                 pendingExportName = null;
-                saveNamedBlueprintToDisk(client, bp, exportName, "已保存选区蓝图: ");
+                pendingExportFormat = BlueprintFileFormat.INDBP;
+                saveNamedBlueprintToDisk(client, bp, exportName, exportFormat, "已导出选区蓝图: ");
                 return;
             }
             PalettedVolume<BlockState, CompoundTag> live = BlockStateTransformHelper.fromBlueprint(bp);
@@ -382,12 +436,19 @@ public final class ClientBlueprintPreview {
 
     /** Saves the current clipboard or active transformed preview to {@code .indbp}. */
     public static boolean saveBlueprint(Minecraft client, String name) {
+        return saveBlueprint(client, name, BlueprintFileFormat.INDBP);
+    }
+
+    /** Saves the current clipboard or active transformed preview in {@code format}. */
+    public static boolean saveBlueprint(Minecraft client, String name, BlueprintFileFormat format) {
         if (!hasClipboard()) {
             if (client.player != null) {
                 client.player.sendOverlayMessage(Component.literal("剪贴板为空，无法保存蓝图"));
             }
             return false;
         }
+        BlueprintFileFormat effective = format == null ? BlueprintFileFormat.INDBP : format;
+        lastSaveFormat = effective;
         try {
             String trimmed = (name == null || name.isBlank()) ? clipboardName : name.trim();
             Blueprint sourceBp = clipboardBlueprint;
@@ -400,7 +461,7 @@ public final class ClientBlueprintPreview {
                         : sourceBp.metadata().author();
                 sourceBp = BlockStateTransformHelper.toBlueprint(oriented, trimmed, author, strategy);
             }
-            Blueprint savedBp = saveNamedBlueprintToDisk(client, sourceBp, trimmed, "已保存蓝图: ");
+            Blueprint savedBp = saveNamedBlueprintToDisk(client, sourceBp, trimmed, effective, "已保存蓝图: ");
             if (!isPreviewActive()) {
                 clipboardBlueprint = savedBp;
                 clipboardName = savedBp.metadata().name();
@@ -416,7 +477,11 @@ public final class ClientBlueprintPreview {
     }
 
     private static Blueprint saveNamedBlueprintToDisk(
-            Minecraft client, Blueprint sourceBp, String name, String toastPrefix) throws IOException {
+            Minecraft client,
+            Blueprint sourceBp,
+            String name,
+            BlueprintFileFormat format,
+            String toastPrefix) throws IOException {
         BlueprintMetadata oldMeta = sourceBp.metadata();
         String finalName = (name == null || name.isBlank()) ? oldMeta.name() : name.trim();
         BlueprintMetadata namedMeta = new BlueprintMetadata(
@@ -431,28 +496,30 @@ public final class ClientBlueprintPreview {
                 oldMeta.ports(),
                 oldMeta.thumbnailPngBase64());
         Blueprint namedBp = new Blueprint(namedMeta, sourceBp.volume(), sourceBp.cores());
-        Path saved = BlueprintStorage.save(blueprintsDirectory(client), namedBp);
+        Path saved = BlueprintStorage.save(blueprintsDirectory(client), namedBp, format);
         if (client.player != null) {
             client.player.sendOverlayMessage(Component.literal(toastPrefix + saved.getFileName()));
         }
         return namedBp;
     }
 
-    /** Loads a {@code .indbp} file, uploads it to the server clipboard, and opens ghost preview. */
+    /** Loads {@code .indbp}/{@code .litematic}/{@code .nbt}, uploads canonical bytes, and opens preview. */
     public static boolean loadBlueprint(Minecraft client, Path file) {
         try {
-            byte[] rawBytes = java.nio.file.Files.readAllBytes(file);
-            Blueprint bp = BlueprintCodec.read(rawBytes);
+            Blueprint bp = BlueprintStorage.load(file);
+            byte[] canonicalBytes = BlueprintCodec.write(bp);
+            int missingBlocks = BlockStateTransformHelper.countUnknownBlocks(bp);
             PalettedVolume<BlockState, CompoundTag> live = BlockStateTransformHelper.fromBlueprint(bp);
             installClipboard(bp, live, bp.metadata().name(), 0, 64, 0, false);
             anchorNearViewport(client);
             previewActive = true;
-            EditorClientNetwork.uploadBlueprint(bp.metadata().name(), rawBytes);
+            EditorClientNetwork.uploadBlueprint(bp.metadata().name(), canonicalBytes);
             if (client.player != null) {
+                String warn = missingBlocks > 0 ? "（已跳过 " + missingBlocks + " 个未安装模组方块）" : "";
                 client.player.sendOverlayMessage(Component.literal(
                         "已载入蓝图：" + bp.metadata().name() + "（"
                                 + bp.metadata().sizeX() + "×" + bp.metadata().sizeY() + "×" + bp.metadata().sizeZ()
-                                + "，共 " + clipboardBom.totalNonAirBlocks() + " 格）"));
+                                + "，共 " + clipboardBom.totalNonAirBlocks() + " 格）" + warn));
             }
             return true;
         } catch (Exception e) {

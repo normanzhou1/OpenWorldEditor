@@ -1,7 +1,10 @@
 package com.norman.openworldeditor.gametest;
 
 import com.norman.OpenWorldEditor;
+import com.norman.openworldeditor.engine.core.blueprint.Blueprint;
 import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
+import com.norman.openworldeditor.engine.core.blueprint.LitematicaCodec;
+import com.norman.openworldeditor.engine.core.blueprint.VanillaStructureCodec;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.volume.HorizontalTransform;
 import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
@@ -16,12 +19,15 @@ import com.norman.openworldeditor.engine.world.WorldEditJob;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
+import net.minecraft.core.Vec3i;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.FunctionGameTestInstance;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.TestData;
 import net.minecraft.gametest.framework.TestEnvironmentDefinition;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
@@ -35,10 +41,15 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
 import net.minecraft.world.phys.AABB;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.event.RegisterGameTestsEvent;
 import net.neoforged.neoforge.registries.DeferredRegister;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 
 import java.util.List;
 import java.util.UUID;
@@ -69,6 +80,8 @@ public final class WorldEditGameTests {
             fnKey("clipboard_rotate_mirror_smart_copy");
     private static final ResourceKey<Consumer<GameTestHelper>> ATOMIC_MOVE_OVERLAP_AND_UNDO_FN =
             fnKey("atomic_move_overlap_and_undo");
+    private static final ResourceKey<Consumer<GameTestHelper>> BLUEPRINT_INTEROP_FN =
+            fnKey("blueprint_interop_litematic_and_vanilla_nbt");
 
     static {
         TEST_FUNCTIONS.register(LARGE_FILL_AND_UNDO_FN.identifier().getPath(),
@@ -83,6 +96,8 @@ public final class WorldEditGameTests {
                 () -> WorldEditGameTests::clipboardRotateMirrorSmartCopy);
         TEST_FUNCTIONS.register(ATOMIC_MOVE_OVERLAP_AND_UNDO_FN.identifier().getPath(),
                 () -> WorldEditGameTests::atomicMoveOverlapAndUndo);
+        TEST_FUNCTIONS.register(BLUEPRINT_INTEROP_FN.identifier().getPath(),
+                () -> WorldEditGameTests::blueprintInteropLitematicAndVanillaNbt);
     }
 
     private WorldEditGameTests() {
@@ -106,6 +121,7 @@ public final class WorldEditGameTests {
         registerFunctionTest(event, TWO_PHASE_ROLLBACK_FN, data);
         registerFunctionTest(event, CLIPBOARD_ROTATE_MIRROR_SMART_COPY_FN, data);
         registerFunctionTest(event, ATOMIC_MOVE_OVERLAP_AND_UNDO_FN, data);
+        registerFunctionTest(event, BLUEPRINT_INTEROP_FN, data);
     }
 
     private static void registerFunctionTest(
@@ -615,6 +631,119 @@ public final class WorldEditGameTests {
                             "Original chest must be restored on single-step undo");
                     assertChestItemCount(helper, level, srcChestPos, Items.EMERALD, 32);
                     assertNoItemDrops(helper, level, unionBox, "after atomic move undo");
+                    ServerHistoryStore.clearPlayer(playerId);
+                })
+                .thenSucceed();
+    }
+
+    private static void blueprintInteropLitematicAndVanillaNbt(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ServerHistoryStore.clearPlayer(playerId);
+
+        BlockPos srcMin = helper.absolutePos(new BlockPos(0, 2, 0));
+        BlockPos srcMax = helper.absolutePos(new BlockPos(1, 2, 1));
+        BlockBox srcBox = BlockBox.between(
+                srcMin.getX(), srcMin.getY(), srcMin.getZ(),
+                srcMax.getX(), srcMax.getY(), srcMax.getZ());
+
+        BlockPos srcStairPos = helper.absolutePos(new BlockPos(0, 2, 0));
+        BlockPos srcChestPos = helper.absolutePos(new BlockPos(1, 2, 1));
+        level.setBlock(srcStairPos,
+                Blocks.OAK_STAIRS.defaultBlockState()
+                        .setValue(StairBlock.FACING, Direction.EAST)
+                        .setValue(StairBlock.HALF, Half.TOP),
+                Block.UPDATE_CLIENTS);
+        level.setBlock(srcChestPos, Blocks.CHEST.defaultBlockState(), Block.UPDATE_CLIENTS);
+        setSingleChestItem(level, srcChestPos, Items.GOLD_INGOT, 16);
+
+        PalettedVolume<BlockState, CompoundTag> captured =
+                WorldEditJob.captureSelection(level, srcBox, CopyStrategy.FULL_DATA);
+        Blueprint canonical = BlockStateTransformHelper.toBlueprint(
+                captured, "InteropTest", "GameTest", CopyStrategy.FULL_DATA);
+
+        byte[] vanillaBytes;
+        byte[] litematicBytes;
+        Blueprint fromVanilla;
+        Blueprint fromLitematic;
+        try {
+            vanillaBytes = VanillaStructureCodec.write(canonical);
+            litematicBytes = LitematicaCodec.write(canonical);
+
+            // Feed exported .nbt bytes straight into Minecraft 26.2's own StructureTemplate loader.
+            CompoundTag nativeNbt = NbtIo.readCompressed(
+                    new ByteArrayInputStream(vanillaBytes), NbtAccounter.create(4_194_304L));
+            StructureTemplate template = new StructureTemplate();
+            template.load(level.holderLookup(Registries.BLOCK), nativeNbt);
+            Vec3i tplSize = template.getSize();
+            helper.assertTrue(tplSize.getX() == 2 && tplSize.getY() == 1 && tplSize.getZ() == 2,
+                    "Expected MC StructureTemplate size 2x1x2, got " + tplSize);
+
+            fromVanilla = VanillaStructureCodec.read(vanillaBytes, "interop.nbt");
+            fromLitematic = LitematicaCodec.read(litematicBytes, "interop.litematic");
+        } catch (IOException e) {
+            helper.fail("Blueprint interop codec threw IOException: " + e.getMessage());
+            return;
+        }
+
+        PalettedVolume<BlockState, CompoundTag> vanillaVol = BlockStateTransformHelper.fromBlueprint(fromVanilla);
+        PalettedVolume<BlockState, CompoundTag> liteVol = BlockStateTransformHelper.fromBlueprint(fromLitematic);
+
+        BlockPos nbtDest = helper.absolutePos(new BlockPos(3, 2, 0));
+        BlockPos liteDest = helper.absolutePos(new BlockPos(6, 2, 0));
+        BlockBox fullBounds = BlockBox.between(
+                nbtDest.getX(), nbtDest.getY(), nbtDest.getZ(),
+                liteDest.getX() + 1, liteDest.getY(), liteDest.getZ() + 1);
+
+        AtomicReference<JobOutcome> nbtPaste = new AtomicReference<>();
+        AtomicReference<JobOutcome> litePaste = new AtomicReference<>();
+        EditTaskScheduler.enqueuePasteOrMove(
+                ExecutionContext.creative(playerId),
+                level,
+                nbtDest,
+                vanillaVol,
+                null,
+                false,
+                false,
+                "gametest paste vanilla nbt",
+                (ok, txId, aff, b, msg) -> nbtPaste.set(new JobOutcome(ok, txId, aff, msg)));
+
+        helper.startSequence()
+                .thenWaitUntil(() -> {
+                    JobOutcome res = nbtPaste.get();
+                    helper.assertTrue(res != null, "Vanilla .nbt paste did not finish");
+                    helper.assertTrue(res.success(), "Vanilla .nbt paste failed: " + res.message());
+
+                    BlockState stair = level.getBlockState(nbtDest);
+                    helper.assertTrue(stair.is(Blocks.OAK_STAIRS)
+                                    && stair.getValue(StairBlock.FACING) == Direction.EAST
+                                    && stair.getValue(StairBlock.HALF) == Half.TOP,
+                            "Vanilla .nbt stair properties mismatch: " + stair);
+                    assertChestItemCount(helper, level, nbtDest.offset(1, 0, 1), Items.GOLD_INGOT, 16);
+
+                    EditTaskScheduler.enqueuePasteOrMove(
+                            ExecutionContext.creative(playerId),
+                            level,
+                            liteDest,
+                            liteVol,
+                            null,
+                            false,
+                            false,
+                            "gametest paste litematic",
+                            (ok, txId, aff, b, msg) -> litePaste.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> {
+                    JobOutcome res = litePaste.get();
+                    helper.assertTrue(res != null, "Litematic paste did not finish");
+                    helper.assertTrue(res.success(), "Litematic paste failed: " + res.message());
+
+                    BlockState stair = level.getBlockState(liteDest);
+                    helper.assertTrue(stair.is(Blocks.OAK_STAIRS)
+                                    && stair.getValue(StairBlock.FACING) == Direction.EAST
+                                    && stair.getValue(StairBlock.HALF) == Half.TOP,
+                            "Litematic stair properties mismatch: " + stair);
+                    assertChestItemCount(helper, level, liteDest.offset(1, 0, 1), Items.GOLD_INGOT, 16);
+                    assertNoItemDrops(helper, level, fullBounds, "after interop pastes");
                     ServerHistoryStore.clearPlayer(playerId);
                 })
                 .thenSucceed();

@@ -15,6 +15,7 @@ import com.lowdragmc.lowdraglib2.gui.ui.elements.TextField;
 import com.norman.client.ldlib.LdlibImeBridge;
 import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTools;
+import com.norman.openworldeditor.engine.core.blueprint.BlueprintFileFormat;
 import com.norman.openworldeditor.engine.core.blueprint.BlueprintMetadata;
 import com.norman.openworldeditor.engine.core.blueprint.BlueprintStorage;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
@@ -28,10 +29,11 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Modal LDLib2 dialogs for saving the active clipboard as a {@code .indbp} file and browsing/loading
- * saved blueprints into the 16³ ghost preview.
+ * Modal LDLib2 dialogs for saving/exporting ({@code .indbp} / {@code .litematic} / vanilla {@code .nbt})
+ * and browsing/importing blueprints from {@code blueprints/}, {@code schematics/}, and vanilla structures.
  */
 public final class BlueprintDialog {
 
@@ -56,8 +58,8 @@ public final class BlueprintDialog {
         }
 
         Dialog dialog = new Dialog();
-        dialog.setTitle("保存蓝图 (.indbp)");
-        dialog.width(TaffyDimension.length(280));
+        dialog.setTitle("保存 / 导出蓝图");
+        dialog.width(TaffyDimension.length(300));
         dialog.darkenBackground();
         dialog.setClickOutsideClose(true);
 
@@ -91,28 +93,64 @@ public final class BlueprintDialog {
         info.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
         info.layout(layout -> layout.widthPercent(100));
 
+        AtomicReference<BlueprintFileFormat> selectedFormat =
+                new AtomicReference<>(ClientBlueprintPreview.lastSaveFormat());
+        var formatRow = new UIElement();
+        formatRow.layout(layout -> layout.widthPercent(100).height(15).flexDirection(FlexDirection.ROW).gapAll(3));
+        var fmtIndbp = formatToggleButton(".indbp");
+        var fmtLite = formatToggleButton("Litematica (.litematic)");
+        var fmtNbt = formatToggleButton("原版结构 (.nbt)");
+        formatRow.addChildren(fmtIndbp, fmtLite, fmtNbt);
+
         var nameField = new TextField();
         nameField.setAnyString();
         nameField.setText(defaultName);
         nameField.layout(layout -> layout.widthPercent(100).height(16));
 
         Path dir = ClientBlueprintPreview.blueprintsDirectory(client);
-        var pathHint = AxiomTheme.label(
-                Component.literal("目录: " + dir.toString()),
-                AxiomTheme.TEXT_MUTED, 6.8f);
+        var pathHint = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 6.8f);
         pathHint.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
         pathHint.layout(layout -> layout.widthPercent(100));
 
-        body.addChildren(info, nameField, pathHint);
+        Runnable updateFormatUi = () -> {
+            BlueprintFileFormat fmt = selectedFormat.get();
+            styleFilterButton(fmtIndbp, fmt == BlueprintFileFormat.INDBP);
+            styleFilterButton(fmtLite, fmt == BlueprintFileFormat.LITEMATIC);
+            styleFilterButton(fmtNbt, fmt == BlueprintFileFormat.VANILLA_NBT);
+            String previewFile;
+            try {
+                previewFile = BlueprintStorage.sanitizeName(nameField.getValue()) + fmt.extension();
+            } catch (Exception ex) {
+                previewFile = "<请输入有效名称>" + fmt.extension();
+            }
+            pathHint.setText(Component.literal("导出目标: " + dir.resolve(previewFile)));
+        };
+        fmtIndbp.setOnClick(e -> {
+            selectedFormat.set(BlueprintFileFormat.INDBP);
+            updateFormatUi.run();
+        });
+        fmtLite.setOnClick(e -> {
+            selectedFormat.set(BlueprintFileFormat.LITEMATIC);
+            updateFormatUi.run();
+        });
+        fmtNbt.setOnClick(e -> {
+            selectedFormat.set(BlueprintFileFormat.VANILLA_NBT);
+            updateFormatUi.run();
+        });
+        nameField.setTextResponder(ignored -> updateFormatUi.run());
+        updateFormatUi.run();
+
+        body.addChildren(info, formatRow, nameField, pathHint);
         dialog.addContent(body);
 
         var saveBtn = new Button();
-        saveBtn.setText(Component.literal("保存"));
+        saveBtn.setText(Component.literal("保存 / 导出"));
         saveBtn.setFocusable(false);
         saveBtn.setOnClick(e -> {
+            BlueprintFileFormat fmt = selectedFormat.get();
             boolean ok = saveSelection
-                    ? ClientBlueprintPreview.requestSaveSelection(client, nameField.getValue())
-                    : ClientBlueprintPreview.saveBlueprint(client, nameField.getValue());
+                    ? ClientBlueprintPreview.requestSaveSelection(client, nameField.getValue(), fmt)
+                    : ClientBlueprintPreview.saveBlueprint(client, nameField.getValue(), fmt);
             if (ok) {
                 if (onSaved != null) {
                     onSaved.run();
@@ -139,29 +177,37 @@ public final class BlueprintDialog {
         LdlibImeBridge.syncFocus(client);
     }
 
-    /** Opens a searchable blueprint browser listing saved {@code .indbp} files. */
+    /** Opens a searchable blueprint browser listing {@code .indbp}, {@code .litematic}, and {@code .nbt}. */
     public static void showLoadDialog(ModularUI modularUI, Runnable onLoaded) {
         if (modularUI == null) {
             return;
         }
         Minecraft client = Minecraft.getInstance();
-        Path dir = ClientBlueprintPreview.blueprintsDirectory(client);
         List<BlueprintStorage.SavedEntry> entries;
         try {
-            entries = BlueprintStorage.list(dir);
+            entries = BlueprintStorage.listRoots(ClientBlueprintPreview.blueprintSourceRoots(client));
         } catch (IOException e) {
             entries = List.of();
         }
         List<BlueprintStorage.SavedEntry> finalEntries = entries;
 
         Dialog dialog = new Dialog();
-        dialog.setTitle("加载蓝图 (.indbp)");
-        dialog.width(TaffyDimension.length(320));
+        dialog.setTitle("加载 / 导入蓝图 (.indbp / .litematic / .nbt)");
+        dialog.width(TaffyDimension.length(340));
         dialog.darkenBackground();
         dialog.setClickOutsideClose(true);
 
         var body = new UIElement();
         body.layout(layout -> layout.widthPercent(100).flexDirection(FlexDirection.COLUMN).gapAll(4));
+
+        AtomicReference<BlueprintFileFormat> filterFormat = new AtomicReference<>(null);
+        var filterRow = new UIElement();
+        filterRow.layout(layout -> layout.widthPercent(100).height(15).flexDirection(FlexDirection.ROW).gapAll(3));
+        var filterAll = formatToggleButton("全部");
+        var filterIndbp = formatToggleButton(".indbp");
+        var filterLite = formatToggleButton(".litematic");
+        var filterNbt = formatToggleButton(".nbt");
+        filterRow.addChildren(filterAll, filterIndbp, filterLite, filterNbt);
 
         var searchField = new TextField();
         searchField.setAnyString();
@@ -179,12 +225,36 @@ public final class BlueprintDialog {
                 .scrollerViewStyle(2));
         list.style(style -> style.backgroundTexture(AxiomTheme.fill(AxiomTheme.PANEL_DARK)));
 
-        Runnable refresh = () -> populateList(
-                searchField.getValue(), finalEntries, list, countLabel, dialog, modularUI, onLoaded, client);
+        Runnable refresh = () -> {
+            BlueprintFileFormat activeFilter = filterFormat.get();
+            styleFilterButton(filterAll, activeFilter == null);
+            styleFilterButton(filterIndbp, activeFilter == BlueprintFileFormat.INDBP);
+            styleFilterButton(filterLite, activeFilter == BlueprintFileFormat.LITEMATIC);
+            styleFilterButton(filterNbt, activeFilter == BlueprintFileFormat.VANILLA_NBT);
+            populateList(
+                    searchField.getValue(), activeFilter,
+                    finalEntries, list, countLabel, dialog, modularUI, onLoaded, client);
+        };
+        filterAll.setOnClick(e -> {
+            filterFormat.set(null);
+            refresh.run();
+        });
+        filterIndbp.setOnClick(e -> {
+            filterFormat.set(BlueprintFileFormat.INDBP);
+            refresh.run();
+        });
+        filterLite.setOnClick(e -> {
+            filterFormat.set(BlueprintFileFormat.LITEMATIC);
+            refresh.run();
+        });
+        filterNbt.setOnClick(e -> {
+            filterFormat.set(BlueprintFileFormat.VANILLA_NBT);
+            refresh.run();
+        });
         searchField.setTextResponder(ignored -> refresh.run());
         refresh.run();
 
-        body.addChildren(searchField, countLabel, list);
+        body.addChildren(filterRow, searchField, countLabel, list);
         dialog.addContent(body);
 
         var closeBtn = new Button();
@@ -202,8 +272,25 @@ public final class BlueprintDialog {
         LdlibImeBridge.syncFocus(client);
     }
 
+    private static Button formatToggleButton(String label) {
+        var btn = new Button();
+        btn.setText(Component.literal(label));
+        btn.setFocusable(false);
+        btn.layout(layout -> layout.flex(1).height(15));
+        btn.textStyle(style -> style.textColor(AxiomTheme.TEXT).fontSize(7.5f));
+        return btn;
+    }
+
+    private static void styleFilterButton(Button btn, boolean active) {
+        btn.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(active ? 0xFF1F6E4A : AxiomTheme.CELL))
+                .hoverTexture(AxiomTheme.fill(active ? 0xFF288D5F : AxiomTheme.HEADER))
+                .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
+    }
+
     private static void populateList(
             String rawQuery,
+            BlueprintFileFormat filterFormat,
             List<BlueprintStorage.SavedEntry> entries,
             ScrollerView list,
             Label countLabel,
@@ -215,10 +302,14 @@ public final class BlueprintDialog {
         String q = rawQuery == null ? "" : rawQuery.trim().toLowerCase(Locale.ROOT);
         int shown = 0;
         for (BlueprintStorage.SavedEntry entry : entries) {
+            if (filterFormat != null && entry.format() != filterFormat) {
+                continue;
+            }
             BlueprintMetadata meta = entry.metadata();
             if (!q.isEmpty()
                     && !meta.name().toLowerCase(Locale.ROOT).contains(q)
-                    && !entry.fileName().toLowerCase(Locale.ROOT).contains(q)) {
+                    && !entry.fileName().toLowerCase(Locale.ROOT).contains(q)
+                    && !entry.sourceTag().toLowerCase(Locale.ROOT).contains(q)) {
                 continue;
             }
             shown++;
@@ -238,7 +329,9 @@ public final class BlueprintDialog {
                     .hoverTexture(AxiomTheme.fill(AxiomTheme.HEADER))
                     .pressedTexture(AxiomTheme.fill(AxiomTheme.ACCENT)));
 
-            var title = AxiomTheme.label(Component.literal(meta.name()), AxiomTheme.TEXT, 8.5f);
+            var title = AxiomTheme.label(
+                    Component.literal("[" + entry.format().badge() + "] " + meta.name()),
+                    AxiomTheme.TEXT, 8.5f);
             title.textStyle(style -> style
                     .textAlignHorizontal(Horizontal.LEFT)
                     .textAlignVertical(Vertical.CENTER)
@@ -246,10 +339,11 @@ public final class BlueprintDialog {
             title.layout(layout -> layout.widthPercent(100).height(9));
 
             var sub = AxiomTheme.label(
-                    Component.literal(String.format("%s · %d×%d×%d · %.1f KB",
+                    Component.literal(String.format("%s · %d×%d×%d · %.1f KB · [%s]",
                             entry.fileName(),
                             meta.sizeX(), meta.sizeY(), meta.sizeZ(),
-                            entry.fileSizeBytes() / 1024.0)),
+                            entry.fileSizeBytes() / 1024.0,
+                            entry.sourceTag())),
                     AxiomTheme.TEXT_MUTED, 7.0f);
             sub.textStyle(style -> style
                     .textAlignHorizontal(Horizontal.LEFT)
@@ -268,9 +362,9 @@ public final class BlueprintDialog {
             list.addScrollViewChild(row);
         }
         if (entries.isEmpty()) {
-            countLabel.setText(Component.literal("暂无已保存蓝图（请先框选或复制后点击「保存 .indbp」）"));
+            countLabel.setText(Component.literal("暂无蓝图（支持 blueprints/、schematics/ 下的 .indbp / .litematic / .nbt）"));
         } else {
-            countLabel.setText(Component.literal("共 " + shown + " 个蓝图"));
+            countLabel.setText(Component.literal("共 " + shown + " / " + entries.size() + " 个蓝图（扫描 blueprints/ 与 schematics/）"));
         }
     }
 }
