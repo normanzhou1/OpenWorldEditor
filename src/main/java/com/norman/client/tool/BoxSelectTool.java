@@ -2,6 +2,7 @@ package com.norman.client.tool;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.norman.client.EditorClientNetwork;
+import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
 import com.norman.client.viewport.ViewportPicking;
@@ -178,6 +179,15 @@ public final class BoxSelectTool implements EditorTool {
         hoveredBlock = null;
         ClientSelectionState.reset();
         EditorClientNetwork.clearSelection();
+    }
+
+    /** Cancels transient drag/lock states when an authoritative history replay overrides the box. */
+    public void cancelTransientForReplay() {
+        cancelGizmoDrag();
+        clearPendingSubmission();
+        selectionLocked = false;
+        hoveredAxis = null;
+        hoveredHandleCorner = null;
     }
 
     /** Full cleanup when closing the editor session or disconnecting. */
@@ -415,6 +425,7 @@ public final class BoxSelectTool implements EditorTool {
             pendingSubmittedBox = finalBox;
             submittedBaselineState = ClientSelectionState.current();
             pendingSubmittedAtNanos = System.nanoTime();
+            ClientHistoryManager.markNextSelectionFromGizmo();
             EditorClientNetwork.sendSelectionBox(finalBox);
         }
     }

@@ -5,11 +5,13 @@ import com.lowdragmc.lowdraglib2.editor.ui.SplittableWindow;
 import com.lowdragmc.lowdraglib2.editor.ui.View;
 import com.lowdragmc.lowdraglib2.editor.ui.ViewContainer;
 import com.lowdragmc.lowdraglib2.gui.util.TreeBuilder;
+import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.ldlib.ui.AxiomTheme;
 import com.norman.client.ldlib.ui.CameraView;
 import com.norman.client.ldlib.ui.SimpleMenuTab;
 import com.norman.client.ldlib.ui.StatusBarView;
 import com.norman.client.ldlib.ui.ToolBarView;
+import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import net.minecraft.client.Minecraft;
@@ -38,14 +40,17 @@ public class ViewportEditor extends Editor {
             (100.0f - LEFT_PERCENT - RIGHT_PERCENT) / (100.0f - LEFT_PERCENT) * 100.0f;
     private static final float STATUS_PERCENT = 3.0f;
 
+    private CameraView cameraView;
+
     public ViewportEditor() {
         super();
         rebuildDockLayout();
         hideFrameworkChrome();
 
+        this.cameraView = new CameraView();
         addPane(centerWindow.getLeftTop(), viewportView());
         addPane(leftWindow.getLeftTop(), new ToolBarView());
-        addPane(rightWindow.getRightTop(), new CameraView());
+        addPane(rightWindow.getRightTop(), cameraView);
         addPane(bottomWindow.getLeftTop(), new StatusBarView());
     }
 
@@ -122,8 +127,18 @@ public class ViewportEditor extends Editor {
         addMenu(Component.literal("文件"), menu ->
                 menu.leaf(Component.literal("关闭编辑器"), () -> EditorSession.close(Minecraft.getInstance())));
         addMenu(Component.literal("编辑"), menu -> {
-            menu.disabledLeaf(Component.literal("撤销"));
-            menu.disabledLeaf(Component.literal("重做"));
+            menu.leaf(Component.literal("撤销 (Ctrl+Z)"),
+                    () -> ClientHistoryManager.undo(Minecraft.getInstance()));
+            menu.leaf(Component.literal("重做 (Ctrl+Y)"),
+                    () -> ClientHistoryManager.redo(Minecraft.getInstance()));
+            menu.leaf(Component.literal("填充选区 (Ctrl+F)"),
+                    () -> ClientBlockPalette.requestFillSelection(Minecraft.getInstance()));
+            menu.leaf(Component.literal("搜索方块"), () -> {
+                if (cameraView != null) {
+                    cameraView.openBlockPicker();
+                }
+            });
+            menu.leaf(Component.literal("取色器 (Q)"), ClientBlockPalette::armEyedropper);
             menu.leaf(Component.literal("固定 / 解锁选区 (Enter)"),
                     EditorTools.BOX_SELECT::toggleSelectionLock);
             menu.leaf(Component.literal("取消选区 (Del)"),

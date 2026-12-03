@@ -3,10 +3,16 @@ package com.norman.client.ldlib.ui;
 import com.lowdragmc.lowdraglib2.editor.ui.View;
 import com.lowdragmc.lowdraglib2.gui.ui.UIElement;
 import com.lowdragmc.lowdraglib2.gui.ui.data.Horizontal;
+import com.lowdragmc.lowdraglib2.gui.ui.data.ScrollDisplay;
+import com.lowdragmc.lowdraglib2.gui.ui.data.ScrollerMode;
 import com.lowdragmc.lowdraglib2.gui.ui.data.TextWrap;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Button;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Label;
+import com.lowdragmc.lowdraglib2.gui.ui.elements.ScrollerView;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
+import com.norman.client.history.ClientHistoryEntry;
+import com.norman.client.history.ClientHistoryManager;
+import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
@@ -16,19 +22,23 @@ import com.norman.openworldeditor.network.protocol.SelectionStatePayload;
 import dev.vfyjxf.taffy.style.AlignItems;
 import dev.vfyjxf.taffy.style.FlexDirection;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+
+import java.util.List;
 
 /**
- * Axiom-style right pane: a stack of collapsible sections instead of LDLib2 tabs.
- *
- * <p>The view controls come first (our own view cube, which Axiom does not have), then live camera
- * data, selection/history placeholders and the world readout. Values are laid out as two-column rows
- * so a long coordinate can never clip against the narrow pane.
+ * Axiom-style right pane wrapped in a vertical {@link ScrollerView}:
+ * view cube, live camera readout, selection actions (including fill), block selector + eyedropper,
+ * interactive history timeline (block / selection / camera), and world quick toggles.
  */
 public class CameraView extends View {
 
     private static final int ERROR_COLOR = 0xFFFF6E6E;
     private static final int LOCKED_COLOR = 0xFFFFD54F;
+    private static final int FUTURE_TEXT = 0xFF707070;
 
     private final Label modeLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 9.0f);
     private final Label posX = valueLabel();
@@ -37,12 +47,27 @@ public class CameraView extends View {
     private final Label speedValue = valueLabel();
     private final Label yawValue = valueLabel();
     private final Label pitchValue = valueLabel();
+
     private final Label selectionSummary = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 8.0f);
     private final Label selectionCoords = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.0f);
     private final Label selectionHint = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 8.0f);
     private final UIElement selectionActions = new UIElement();
     private final Button lockSelectionButton = new Button();
     private final Button clearSelectionButton = new Button();
+    private final Button fillSelectionButton = new Button();
+
+    private final UIElement blockPreviewIcon = new UIElement();
+    private final Label blockPreviewName = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 8.5f);
+    private final Label blockPreviewId = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.0f);
+    private final Button searchBlockButton = new Button();
+    private final Button eyedropperButton = new Button();
+    private final UIElement recentBlocksRow = new UIElement();
+
+    private final Label historyStats = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.5f);
+    private final Button undoButton = new Button();
+    private final Button redoButton = new Button();
+    private final ScrollerView historyList = new ScrollerView();
+
     private final Label timeValue = valueLabel();
     private final Label weatherValue = valueLabel();
     private final ViewCubeElement cube = new ViewCubeElement();
@@ -51,6 +76,9 @@ public class CameraView extends View {
     private SelectionStatePayload shownSelection;
     private BlockBox shownDragBox;
     private boolean shownLocked;
+    private BlockState shownPaletteBlock;
+    private boolean shownEyedropperArmed;
+    private int shownHistoryVersion = -1;
     private int ticks;
 
     public CameraView() {
@@ -58,31 +86,49 @@ public class CameraView extends View {
         setFloatable(false);
         style(style -> style.backgroundTexture(AxiomTheme.fill(AxiomTheme.PANEL_DARK)));
 
-        var root = new UIElement();
-        root.layout(layout -> layout
+        var scroller = new ScrollerView();
+        scroller.layout(layout -> layout.widthPercent(100).heightPercent(100));
+        scroller.scrollerStyle(style -> style
+                .mode(ScrollerMode.VERTICAL)
+                .verticalScrollDisplay(ScrollDisplay.AUTO)
+                .horizontalScrollDisplay(ScrollDisplay.NEVER)
+                .scrollerViewStyle(1));
+
+        var stack = new UIElement();
+        stack.layout(layout -> layout
                 .widthPercent(100)
-                .heightPercent(100)
                 .flexDirection(FlexDirection.COLUMN)
                 .paddingAll(2)
                 .gapAll(2));
-        addChildren(root);
-
-        root.addChildren(new PanelSection(Component.literal("视角"), viewContent()));
-        root.addChildren(new PanelSection(Component.literal("相机"), cameraContent()));
-        root.addChildren(new PanelSection(Component.literal("选择"), selectionContent()));
-        root.addChildren(new PanelSection(Component.literal("历史记录"), singleLine("0 条记录")));
-        root.addChildren(new PanelSection(Component.literal("世界选项"), worldContent()));
+        stack.addChildren(
+                new PanelSection(Component.literal("视角"), viewContent()),
+                new PanelSection(Component.literal("相机"), cameraContent()),
+                new PanelSection(Component.literal("选择"), selectionContent()),
+                new PanelSection(Component.literal("选择的方块"), blockPaletteContent()),
+                new PanelSection(Component.literal("历史记录"), historyContent()),
+                new PanelSection(Component.literal("世界选项"), worldContent()));
+        scroller.addScrollViewChild(stack);
+        addChildren(scroller);
 
         syncMode();
         syncSelection(true);
+        syncBlockPalette(true);
+        syncHistory(true);
         updateLiveInfo();
         addEventListener(UIEvents.TICK, event -> {
             syncMode();
             syncSelection(false);
+            syncBlockPalette(false);
+            syncHistory(false);
             if (++ticks % 5 == 0) {
                 updateLiveInfo();
             }
         });
+    }
+
+    /** Opens the searchable block dialog anchored over this view's ModularUI. */
+    public void openBlockPicker() {
+        BlockPickerDialog.show(getModularUI(), () -> syncBlockPalette(true));
     }
 
     private UIElement viewContent() {
@@ -93,7 +139,7 @@ public class CameraView extends View {
                 .alignItems(AlignItems.CENTER)
                 .gapAll(3));
 
-        cube.layout(layout -> layout.widthPercent(100).height(130));
+        cube.layout(layout -> layout.widthPercent(100).height(118));
         content.addChildren(cube);
 
         modeLabel.layout(layout -> layout.widthPercent(100));
@@ -105,7 +151,8 @@ public class CameraView extends View {
 
         var reset = new Button();
         reset.setText(Component.literal("回到透视"));
-        reset.layout(layout -> layout.widthPercent(100).height(14));
+        reset.setFocusable(false);
+        reset.layout(layout -> layout.widthPercent(100).height(13));
         reset.textStyle(style -> style.textColor(AxiomTheme.TEXT).fontSize(8.0f));
         reset.buttonStyle(style -> style
                 .baseTexture(AxiomTheme.fill(AxiomTheme.CELL))
@@ -129,28 +176,125 @@ public class CameraView extends View {
 
         selectionActions.layout(layout -> layout
                 .widthPercent(100)
+                .flexDirection(FlexDirection.COLUMN)
+                .gapAll(2));
+        var lockClearRow = new UIElement();
+        lockClearRow.layout(layout -> layout
+                .widthPercent(100)
                 .flexDirection(FlexDirection.ROW)
                 .gapAll(2));
-        configureSelectionActionButton(lockSelectionButton, "固定 (Enter)",
-                () -> {
-                    EditorTools.BOX_SELECT.toggleSelectionLock();
-                    syncSelection(true);
-                });
-        configureSelectionActionButton(clearSelectionButton, "取消 (Del)",
-                () -> {
-                    EditorTools.BOX_SELECT.clearSelection();
-                    syncSelection(true);
-                });
-        selectionActions.addChildren(lockSelectionButton, clearSelectionButton);
+        configureActionButton(lockSelectionButton, "固定 (Enter)", 49, () -> {
+            EditorTools.BOX_SELECT.toggleSelectionLock();
+            syncSelection(true);
+        });
+        configureActionButton(clearSelectionButton, "取消 (Del)", 49, () -> {
+            EditorTools.BOX_SELECT.clearSelection();
+            syncSelection(true);
+        });
+        lockClearRow.addChildren(lockSelectionButton, clearSelectionButton);
 
+        configureActionButton(fillSelectionButton, "填充所选方块 (Ctrl+F)", 100,
+                () -> ClientBlockPalette.requestFillSelection(Minecraft.getInstance()));
+        fillSelectionButton.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(0xFF284664))
+                .hoverTexture(AxiomTheme.fill(AxiomTheme.ACCENT))
+                .pressedTexture(AxiomTheme.fill(0xFF1F364E)));
+
+        selectionActions.addChildren(lockClearRow, fillSelectionButton);
         content.addChildren(selectionSummary, selectionCoords, selectionHint, selectionActions);
         return content;
     }
 
-    private static void configureSelectionActionButton(Button button, String text, Runnable action) {
+    private UIElement blockPaletteContent() {
+        var content = column();
+        content.layout(layout -> layout.widthPercent(100).flexDirection(FlexDirection.COLUMN).gapAll(3));
+
+        var previewBtn = new Button();
+        previewBtn.noText();
+        previewBtn.setFocusable(false);
+        previewBtn.layout(layout -> layout
+                .widthPercent(100)
+                .height(26)
+                .flexDirection(FlexDirection.ROW)
+                .alignItems(AlignItems.CENTER)
+                .paddingHorizontal(3)
+                .gapAll(4));
+        previewBtn.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(AxiomTheme.CELL))
+                .hoverTexture(AxiomTheme.fill(AxiomTheme.HEADER))
+                .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
+        previewBtn.setOnClick(e -> openBlockPicker());
+        previewBtn.style(style -> style.tooltips(Component.literal("点击打开方块搜索窗口")));
+
+        blockPreviewIcon.layout(layout -> layout.width(20).height(20));
+
+        var labels = new UIElement();
+        labels.layout(layout -> layout.flex(1).flexDirection(FlexDirection.COLUMN).gapAll(1));
+        blockPreviewName.textStyle(style -> style.textWrap(TextWrap.HIDE));
+        blockPreviewName.layout(layout -> layout.widthPercent(100).height(9));
+        blockPreviewId.textStyle(style -> style.textWrap(TextWrap.HIDE));
+        blockPreviewId.layout(layout -> layout.widthPercent(100).height(8));
+        labels.addChildren(blockPreviewName, blockPreviewId);
+        previewBtn.addChildren(blockPreviewIcon, labels);
+
+        var buttonsRow = new UIElement();
+        buttonsRow.layout(layout -> layout
+                .widthPercent(100)
+                .flexDirection(FlexDirection.ROW)
+                .gapAll(2));
+        configureActionButton(searchBlockButton, "搜索方块", 49, this::openBlockPicker);
+        configureActionButton(eyedropperButton, "取色器 (Q)", 49, () -> {
+            ClientBlockPalette.toggleEyedropper();
+            syncBlockPalette(true);
+        });
+        buttonsRow.addChildren(searchBlockButton, eyedropperButton);
+
+        recentBlocksRow.layout(layout -> layout
+                .widthPercent(100)
+                .height(18)
+                .flexDirection(FlexDirection.ROW)
+                .alignItems(AlignItems.CENTER)
+                .gapAll(2));
+
+        content.addChildren(previewBtn, buttonsRow, recentBlocksRow);
+        return content;
+    }
+
+    private UIElement historyContent() {
+        var content = column();
+        content.layout(layout -> layout.widthPercent(100).flexDirection(FlexDirection.COLUMN).gapAll(2));
+
+        historyStats.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
+        historyStats.layout(layout -> layout.widthPercent(100));
+
+        var actionsRow = new UIElement();
+        actionsRow.layout(layout -> layout
+                .widthPercent(100)
+                .flexDirection(FlexDirection.ROW)
+                .gapAll(2));
+        configureActionButton(undoButton, "撤销 (Ctrl+Z)", 49,
+                () -> ClientHistoryManager.undo(Minecraft.getInstance()));
+        configureActionButton(redoButton, "重做 (Ctrl+Y)", 49,
+                () -> ClientHistoryManager.redo(Minecraft.getInstance()));
+        actionsRow.addChildren(undoButton, redoButton);
+
+        historyList.layout(layout -> layout.widthPercent(100).height(92));
+        historyList.scrollerStyle(style -> style
+                .mode(ScrollerMode.VERTICAL)
+                .verticalScrollDisplay(ScrollDisplay.AUTO)
+                .horizontalScrollDisplay(ScrollDisplay.NEVER)
+                .scrollerViewStyle(1));
+        historyList.style(style -> style.backgroundTexture(AxiomTheme.fill(AxiomTheme.PANEL_DARK)));
+
+        content.addChildren(historyStats, actionsRow, historyList);
+        return content;
+    }
+
+    private static void configureActionButton(
+            Button button, String text, float widthPercent, Runnable action) {
         button.setText(Component.literal(text));
         button.setFocusable(false);
-        button.layout(layout -> layout.widthPercent(49).height(13));
+        button.layout(layout -> layout.widthPercent(widthPercent).height(13));
         button.textStyle(style -> style.textColor(AxiomTheme.TEXT).fontSize(7.0f));
         button.buttonStyle(style -> style
                 .baseTexture(AxiomTheme.fill(AxiomTheme.CELL))
@@ -226,14 +370,126 @@ public class CameraView extends View {
         }
     }
 
+    private void syncBlockPalette(boolean force) {
+        BlockState selected = ClientBlockPalette.selected();
+        boolean armed = ClientBlockPalette.isEyedropperArmed();
+        if (!force && selected == shownPaletteBlock && armed == shownEyedropperArmed) {
+            return;
+        }
+        shownPaletteBlock = selected;
+        shownEyedropperArmed = armed;
+
+        Block block = selected.getBlock();
+        blockPreviewIcon.style(style -> style.backgroundTexture(BlockPickerDialog.iconForBlock(block)));
+        blockPreviewName.setText(block.getName());
+        blockPreviewId.setText(Component.literal(BuiltInRegistries.BLOCK.getKey(block).toString()));
+
+        eyedropperButton.setText(Component.literal(armed ? "点击世界采样..." : "取色器 (Q)"));
+        eyedropperButton.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(armed ? AxiomTheme.ACCENT : AxiomTheme.CELL))
+                .hoverTexture(AxiomTheme.fill(AxiomTheme.HEADER))
+                .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
+
+        recentBlocksRow.clearAllChildren();
+        List<BlockState> recent = ClientBlockPalette.recent();
+        int count = Math.min(6, recent.size());
+        for (int i = 0; i < count; i++) {
+            BlockState state = recent.get(i);
+            var slot = new Button();
+            slot.noText();
+            slot.setFocusable(false);
+            slot.layout(layout -> layout.width(16).height(16).paddingAll(1));
+            boolean isCurrent = state == selected;
+            slot.buttonStyle(style -> style
+                    .baseTexture(AxiomTheme.fill(isCurrent ? AxiomTheme.ACCENT : AxiomTheme.CELL))
+                    .hoverTexture(AxiomTheme.fill(AxiomTheme.HEADER))
+                    .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
+            var icon = new UIElement();
+            icon.layout(layout -> layout.widthPercent(100).heightPercent(100));
+            icon.style(style -> style.backgroundTexture(BlockPickerDialog.iconForBlock(state.getBlock())));
+            slot.addChildren(icon);
+            slot.style(style -> style.tooltips(state.getBlock().getName()));
+            slot.setOnClick(e -> {
+                ClientBlockPalette.select(state);
+                syncBlockPalette(true);
+            });
+            recentBlocksRow.addChildren(slot);
+        }
+    }
+
+    private void syncHistory(boolean force) {
+        int v = ClientHistoryManager.version();
+        if (!force && v == shownHistoryVersion) {
+            return;
+        }
+        shownHistoryVersion = v;
+
+        int size = ClientHistoryManager.size();
+        int cursor = ClientHistoryManager.currentIndex();
+        boolean busy = ClientHistoryManager.isServerBusy();
+        if (busy) {
+            historyStats.setText(Component.literal("正在应用世界事务..."));
+            historyStats.textStyle(style -> style.textColor(LOCKED_COLOR));
+        } else if (size == 0) {
+            historyStats.setText(Component.literal("没有历史记录 (0 bytes)"));
+            historyStats.textStyle(style -> style.textColor(AxiomTheme.TEXT_MUTED));
+        } else {
+            historyStats.setText(Component.literal(String.format(
+                    "共 %d 条 · 内存 %s", size, formatBytes(ClientHistoryManager.totalBytes()))));
+            historyStats.textStyle(style -> style.textColor(AxiomTheme.TEXT_MUTED));
+        }
+
+        undoButton.setActive(ClientHistoryManager.canUndo());
+        redoButton.setActive(ClientHistoryManager.canRedo());
+
+        historyList.clearAllScrollViewChildren();
+        historyList.addScrollViewChild(historyRow(-1, cursor == -1, false, "初始状态"));
+        List<ClientHistoryEntry> entries = ClientHistoryManager.entries();
+        for (int i = 0; i < entries.size(); i++) {
+            ClientHistoryEntry entry = entries.get(i);
+            String prefix = switch (entry.kind()) {
+                case BLOCK -> "[方块] ";
+                case SELECTION -> "[选区] ";
+                case CAMERA -> "[视角] ";
+            };
+            historyList.addScrollViewChild(historyRow(i, i == cursor, i > cursor, prefix + entry.label()));
+        }
+    }
+
+    private UIElement historyRow(int index, boolean current, boolean future, String label) {
+        var btn = new Button();
+        btn.setText(Component.literal(label));
+        btn.setFocusable(false);
+        btn.layout(layout -> layout.widthPercent(100).height(13).paddingHorizontal(3));
+        int textColor = current ? 0xFFFFFFFF : future ? FUTURE_TEXT : AxiomTheme.TEXT;
+        btn.textStyle(style -> style
+                .textColor(textColor)
+                .fontSize(7.0f)
+                .textAlignHorizontal(Horizontal.LEFT)
+                .textWrap(TextWrap.HIDE));
+        int baseBg = current ? AxiomTheme.ACCENT : AxiomTheme.PANEL;
+        btn.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(baseBg))
+                .hoverTexture(AxiomTheme.fill(AxiomTheme.HEADER))
+                .pressedTexture(AxiomTheme.fill(AxiomTheme.CELL)));
+        btn.setOnClick(e -> ClientHistoryManager.jumpTo(Minecraft.getInstance(), index));
+        return btn;
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes < 1024L) {
+            return bytes + " B";
+        }
+        if (bytes < 1024L * 1024L) {
+            return String.format("%.1f KB", bytes / 1024.0);
+        }
+        return String.format("%.2f MB", bytes / (1024.0 * 1024.0));
+    }
+
     private UIElement cameraContent() {
         var content = column();
         content.addChildren(row(posX, posZ), row(posY, speedValue), row(yawValue, pitchValue),
-                wrappedHint("左键拖动：平移画布"),
-                wrappedHint("中键拖动：自由视角"),
-                wrappedHint("右键拖动：旋转"),
-                wrappedHint("滚轮：缩放"),
-                wrappedHint("WASD / 空格 / Shift：移动"));
+                wrappedHint("左键拖动：平移 · 中键：视角 · 右键：旋转"));
         return content;
     }
 
@@ -253,6 +509,7 @@ public class CameraView extends View {
     private static Button commandButton(String label, String command) {
         var button = new Button();
         button.setText(Component.literal(label));
+        button.setFocusable(false);
         button.layout(layout -> layout.widthPercent(49).height(13));
         button.textStyle(style -> style.textColor(AxiomTheme.TEXT).fontSize(7.0f));
         button.buttonStyle(style -> style
@@ -266,15 +523,6 @@ public class CameraView extends View {
             }
         });
         return button;
-    }
-
-    private UIElement singleLine(String text) {
-        var content = new UIElement();
-        content.layout(layout -> layout.widthPercent(100));
-        var label = AxiomTheme.label(Component.literal(text), AxiomTheme.TEXT_MUTED, 8.0f);
-        label.layout(layout -> layout.widthPercent(100));
-        content.addChildren(label);
-        return content;
     }
 
     private static UIElement column() {

@@ -1,12 +1,16 @@
 package com.norman.client;
 
+import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.ldlib.EditorSession;
+import com.norman.openworldeditor.engine.core.blueprint.BlockStateId;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.network.NeoForgeNetwork;
 import com.norman.openworldeditor.network.protocol.ClearSelectionPayload;
 import com.norman.openworldeditor.network.protocol.EditorProtocol;
 import com.norman.openworldeditor.network.protocol.EnterEditorPayload;
 import com.norman.openworldeditor.network.protocol.ExitEditorPayload;
+import com.norman.openworldeditor.network.protocol.FillSelectionPayload;
+import com.norman.openworldeditor.network.protocol.HistoryReplayPayload;
 import com.norman.openworldeditor.network.protocol.SelectionBoxPayload;
 import com.norman.openworldeditor.network.protocol.SelectionCornerPayload;
 import net.minecraft.client.Minecraft;
@@ -14,17 +18,21 @@ import net.minecraft.core.BlockPos;
 import net.neoforged.neoforge.client.network.ClientPacketDistributor;
 
 /**
- * Client-side network bridge for editor protocol v2.
+ * Client-side network bridge for editor protocol v5.
  */
 public final class EditorClientNetwork {
 
     private EditorClientNetwork() {
     }
 
-    /** Connects the common network listener to the client-side {@link EditorSession}. */
+    /** Connects common network listeners to the client-side session and history subsystems. */
     public static void register() {
         NeoForgeNetwork.setClientEditorStateListener(
                 payload -> EditorSession.onServerState(Minecraft.getInstance(), payload));
+        NeoForgeNetwork.setClientSelectionStateListener(
+                ClientHistoryManager::onSelectionStatePacket);
+        NeoForgeNetwork.setClientBlockEditListener(
+                payload -> ClientHistoryManager.onBlockEditResult(Minecraft.getInstance(), payload));
     }
 
     /** Sends an enter-editor handshake carrying {@link EditorProtocol#VERSION}. */
@@ -51,7 +59,7 @@ public final class EditorClientNetwork {
         ClientPacketDistributor.sendToServer(new SelectionCornerPayload(pos.getX(), pos.getY(), pos.getZ()));
     }
 
-    /** Submits an updated inclusive selection box from corner gizmo adjustments. */
+    /** Submits an updated inclusive selection box from corner gizmo adjustments or replay. */
     public static void sendSelectionBox(BlockBox box) {
         if (Minecraft.getInstance().getConnection() == null) {
             return;
@@ -67,5 +75,21 @@ public final class EditorClientNetwork {
             return;
         }
         ClientPacketDistributor.sendToServer(ClearSelectionPayload.INSTANCE);
+    }
+
+    /** Requests a 2PC fill of the server-side active selection with {@code stateId}. */
+    public static void sendFillSelection(BlockStateId stateId) {
+        if (Minecraft.getInstance().getConnection() == null) {
+            return;
+        }
+        ClientPacketDistributor.sendToServer(new FillSelectionPayload(stateId));
+    }
+
+    /** Requests replay of committed block transactions on the server (undo or redo). */
+    public static void sendHistoryReplay(boolean undo, long[] txIds) {
+        if (Minecraft.getInstance().getConnection() == null || txIds.length == 0) {
+            return;
+        }
+        ClientPacketDistributor.sendToServer(new HistoryReplayPayload(undo, txIds));
     }
 }

@@ -27,6 +27,9 @@
   "tool.openworldeditor.camera_move.name": "Camera Move (1)",
   "tool.openworldeditor.box_select.name": "Box Select (2)",
   "status.openworldeditor.tool.camera_move": "Left - Pan    ·    Middle - Look    ·    Right - Orbit    ·    Wheel - Zoom    ·    WASD/Space/Shift - Move",
-  "status.openworldeditor.tool.box_select": "Left - Corner/Drag Arrows    ·    Enter - Pin    ·    Del - Clear    ·    Ctrl+Wheel - Air Target",
-  "message.openworldeditor.enter_refused": "Editor access refused: requires moderator permission or session limit reached"
+  "status.openworldeditor.tool.box_select": "Left - Corner/Arrows  ·  Ctrl+F - Fill  ·  Q - Eyedropper  ·  Ctrl+Z/Y - Undo/Redo",
+  "message.openworldeditor.enter_refused": "Editor access refused: requires moderator permission or session limit reached",
+  "message.openworldeditor.eyedropper_picked": "Selected block: %s",
+  "message.openworldeditor.no_selection": "Complete a two-corner selection before filling",
+  "message.openworldeditor.edit_busy": "Previous world edit or history replay is still in progress"
 }

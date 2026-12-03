@@ -6,6 +6,8 @@ import com.lowdragmc.lowdraglib2.gui.holder.ModularUIScreen;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.TextArea;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.TextField;
 import com.norman.client.EditorClientNetwork;
+import com.norman.client.history.ClientHistoryManager;
+import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
@@ -106,6 +108,8 @@ public final class EditorSession {
         ViewportLog.resetBudget();
         EditorCameraController.resetViewMode();
         EditorTools.reset();
+        ClientHistoryManager.reset();
+        ClientBlockPalette.disarmEyedropper();
         guiScaleTicks = 0;
         // A 4K window on GUI scale auto ends up around scale 6 (480x300 GUI px), which leaves the
         // dock panes too small for their content and the cube. The editor picks a scale that gives it
@@ -159,7 +163,10 @@ public final class EditorSession {
         // The player pose is restored here, before the screen goes away, so the next frame's main
         // camera is already the player again.
         EditorTools.reset();
+        ClientHistoryManager.reset();
+        ClientBlockPalette.disarmEyedropper();
         ClientSelectionState.reset();
+        LdlibImeBridge.reset(client);
         EditorViewport.setPresentationRect(null);
         EditorViewport.setActive(false);
         EditorCameraController.resetViewMode();
@@ -197,6 +204,7 @@ public final class EditorSession {
         EditorTools.reset();
         ClientEditorState.reset();
         ClientSelectionState.reset();
+        LdlibImeBridge.reset(client);
         EditorViewport.resetWithoutRestore();
         EditorCameraController.resetViewMode();
         if (closing != null) {
@@ -231,6 +239,7 @@ public final class EditorSession {
             openedLevel = null;
             EditorTools.reset();
             ClientSelectionState.reset();
+            LdlibImeBridge.reset(client);
             EditorViewport.setPresentationRect(null);
             EditorViewport.setActive(false);
             EditorCameraController.resetViewMode();
@@ -239,6 +248,9 @@ public final class EditorSession {
             EditorClientNetwork.sendExit();
             ViewportLog.event("editor: closed from its own UI");
             return;
+        }
+        if (open) {
+            LdlibImeBridge.syncFocus(client);
         }
         if (open && ++guiScaleTicks % 20 == 0) {
             // The window can be resized or maximized after the editor opened (quickPlay starts it in

@@ -1,7 +1,9 @@
 package com.norman.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.ldlib.EditorSession;
+import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorViewport;
 import com.norman.openworldeditor.network.protocol.ClientSelectionState;
@@ -30,6 +32,10 @@ public final class EditorKeybinds {
     private static boolean airToggleWasDown;
     private static boolean lockSelectionWasDown;
     private static boolean clearSelectionWasDown;
+    private static boolean eyedropperWasDown;
+    private static boolean fillWasDown;
+    private static boolean undoWasDown;
+    private static boolean redoWasDown;
 
     private EditorKeybinds() {
     }
@@ -41,6 +47,7 @@ public final class EditorKeybinds {
         pollToolHotkeys(client);
         pollToolActions(client);
         pollSelectionHotkeys(client);
+        pollEditAndHistoryHotkeys(client);
     }
 
     private static void pollEditorKey(Minecraft client) {
@@ -122,5 +129,47 @@ public final class EditorKeybinds {
             }
         }
         clearSelectionWasDown = downClear;
+    }
+
+    private static void pollEditAndHistoryHotkeys(Minecraft client) {
+        if (!EditorViewport.isActive() || EditorSession.isTextInputFocused()) {
+            eyedropperWasDown = false;
+            fillWasDown = false;
+            undoWasDown = false;
+            redoWasDown = false;
+            return;
+        }
+        var window = client.getWindow();
+        boolean ctrlDown = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_CONTROL)
+                || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_CONTROL);
+        boolean shiftDown = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_SHIFT)
+                || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_SHIFT);
+
+        boolean downQ = !ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_Q);
+        if (downQ && !eyedropperWasDown) {
+            double mx = client.mouseHandler.getScaledXPos(window);
+            double my = client.mouseHandler.getScaledYPos(window);
+            ClientBlockPalette.pickFromWorld(client, mx, my);
+        }
+        eyedropperWasDown = downQ;
+
+        boolean downFill = ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_F);
+        if (downFill && !fillWasDown) {
+            ClientBlockPalette.requestFillSelection(client);
+        }
+        fillWasDown = downFill;
+
+        boolean downUndo = ctrlDown && !shiftDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_Z);
+        if (downUndo && !undoWasDown) {
+            ClientHistoryManager.undo(client);
+        }
+        undoWasDown = downUndo;
+
+        boolean downRedo = ctrlDown && (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_Y)
+                || (shiftDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_Z)));
+        if (downRedo && !redoWasDown) {
+            ClientHistoryManager.redo(client);
+        }
+        redoWasDown = downRedo;
     }
 }

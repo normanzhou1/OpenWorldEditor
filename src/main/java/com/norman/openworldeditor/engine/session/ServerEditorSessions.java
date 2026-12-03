@@ -4,6 +4,8 @@ import com.norman.Config;
 import com.norman.openworldeditor.engine.core.session.EditorSession;
 import com.norman.openworldeditor.engine.core.session.EditorSessionRegistry;
 import com.norman.openworldeditor.engine.core.session.OpenResult;
+import com.norman.openworldeditor.engine.world.EditTaskScheduler;
+import com.norman.openworldeditor.engine.world.ServerHistoryStore;
 import com.norman.openworldeditor.network.NeoForgeNetwork;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -78,18 +80,23 @@ public final class ServerEditorSessions {
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent event) -> {
             if (event.getEntity() instanceof ServerPlayer player) {
                 close(player.getUUID(), player.level().getServer());
+                EditTaskScheduler.cancelPlayerQueue(player.getUUID());
+                ServerHistoryStore.clearPlayer(player.getUUID());
             }
         });
 
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerChangedDimensionEvent event) -> {
             if (event.getEntity() instanceof ServerPlayer player
                     && close(player.getUUID(), player.level().getServer())) {
+                EditTaskScheduler.cancelPlayerQueue(player.getUUID());
+                ServerHistoryStore.clearPlayer(player.getUUID());
                 NeoForgeNetwork.sendInactive(player);
             }
         });
 
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent event) -> {
             REGISTRY.clear();
+            EditTaskScheduler.clearAll();
             restoreMovementCheckNow(event.getServer());
         });
 

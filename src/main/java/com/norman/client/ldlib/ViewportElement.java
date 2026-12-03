@@ -9,6 +9,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.FilterMode;
 import com.mojang.blaze3d.textures.GpuSampler;
 import com.norman.client.ldlib.ui.AxiomTheme;
+import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
@@ -102,7 +103,10 @@ public class ViewportElement extends UIElement {
         Minecraft client = Minecraft.getInstance();
         switch (event.button) {
             case LEFT_BUTTON -> {
-                if (!EditorTools.active().onLeftDown(client, event.x, event.y)) {
+                if (ClientBlockPalette.isEyedropperArmed()) {
+                    ClientBlockPalette.pickFromWorld(client, event.x, event.y);
+                    ClientBlockPalette.disarmEyedropper();
+                } else if (!EditorTools.active().onLeftDown(client, event.x, event.y)) {
                     return;
                 }
             }

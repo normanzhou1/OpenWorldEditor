@@ -6,6 +6,8 @@ import com.lowdragmc.lowdraglib2.gui.ui.data.Horizontal;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Label;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Slider;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
+import com.norman.client.history.ClientHistoryManager;
+import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
@@ -82,12 +84,18 @@ public class StatusBarView extends View {
 
     private void refresh() {
         var text = Component.translatable(EditorTools.active().statusHintKey());
-        if (EditorTools.active() == EditorTools.BOX_SELECT && EditorTools.BOX_SELECT.isAirTargetMode()) {
-            long dist = Math.round(EditorTools.BOX_SELECT.airTargetDistance());
-            text = text.copy().append(Component.literal("    ·    浮空选点: " + dist + " 格"));
-        }
-        if (EditorTools.BOX_SELECT.isSelectionLocked()) {
-            text = text.copy().append(Component.literal("    ·    选区已固定 (Enter解锁 / Del取消)"));
+        if (ClientBlockPalette.isEyedropperArmed()) {
+            text = Component.literal("取色器激活：左键点击视口内方块进行采样");
+        } else if (ClientHistoryManager.isServerBusy()) {
+            text = Component.literal("正在执行世界编辑事务...");
+        } else {
+            if (EditorTools.active() == EditorTools.BOX_SELECT && EditorTools.BOX_SELECT.isAirTargetMode()) {
+                long dist = Math.round(EditorTools.BOX_SELECT.airTargetDistance());
+                text = text.copy().append(Component.literal("    ·    浮空选点: " + dist + " 格"));
+            }
+            if (EditorTools.BOX_SELECT.isSelectionLocked()) {
+                text = text.copy().append(Component.literal("    ·    选区已固定 (Enter解锁 / Del取消)"));
+            }
         }
         left.setText(text.copy().append(Component.literal("    ·    " + EditorViewport.frameMode().label())));
         double speed = EditorCameraController.speed();

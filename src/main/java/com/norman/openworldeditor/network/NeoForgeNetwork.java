@@ -3,7 +3,13 @@ package com.norman.openworldeditor.network;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.selection.SelectionLimits;
 import com.norman.openworldeditor.engine.core.session.EditorSession;
+import com.norman.openworldeditor.engine.core.world.ExecutionContext;
 import com.norman.openworldeditor.engine.session.ServerEditorSessions;
+import com.norman.openworldeditor.engine.world.BlockEditRecord;
+import com.norman.openworldeditor.engine.world.BlockStateCodecHelper;
+import com.norman.openworldeditor.engine.world.EditTaskScheduler;
+import com.norman.openworldeditor.engine.world.ServerHistoryStore;
+import com.norman.openworldeditor.network.protocol.BlockEditResultPayload;
 import com.norman.openworldeditor.network.protocol.ClearSelectionPayload;
 import com.norman.openworldeditor.network.protocol.ClientEditorState;
 import com.norman.openworldeditor.network.protocol.ClientSelectionState;
@@ -11,11 +17,15 @@ import com.norman.openworldeditor.network.protocol.EditorProtocol;
 import com.norman.openworldeditor.network.protocol.EditorStatePayload;
 import com.norman.openworldeditor.network.protocol.EnterEditorPayload;
 import com.norman.openworldeditor.network.protocol.ExitEditorPayload;
+import com.norman.openworldeditor.network.protocol.FillSelectionPayload;
+import com.norman.openworldeditor.network.protocol.HistoryReplayPayload;
 import com.norman.openworldeditor.network.protocol.SelectionBoxPayload;
 import com.norman.openworldeditor.network.protocol.SelectionCornerPayload;
 import com.norman.openworldeditor.network.protocol.SelectionStatePayload;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
@@ -23,21 +33,25 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 
 /**
- * NeoForge transport for editor protocol v2.
+ * NeoForge transport for editor protocol v5.
  *
  * <p>Registered on both physical sides via {@link RegisterPayloadHandlersEvent}. This class must not
  * reference client-only classes directly so dedicated servers load it cleanly; client UI hooks are
- * attached at runtime via {@link #setClientEditorStateListener(Consumer)}.
+ * attached at runtime via listeners.
  */
 public final class NeoForgeNetwork {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("openworldeditor");
 
     private static volatile Consumer<EditorStatePayload> clientEditorStateListener;
+    private static volatile Consumer<SelectionStatePayload> clientSelectionStateListener;
+    private static volatile Consumer<BlockEditResultPayload> clientBlockEditListener;
 
     private NeoForgeNetwork() {
     }
@@ -47,7 +61,17 @@ public final class NeoForgeNetwork {
         clientEditorStateListener = listener;
     }
 
-    /** Registers all v2 serverbound and clientbound payloads on the mod event bus. */
+    /** Attaches the client-side callback invoked when {@link SelectionStatePayload} arrives. */
+    public static void setClientSelectionStateListener(Consumer<SelectionStatePayload> listener) {
+        clientSelectionStateListener = listener;
+    }
+
+    /** Attaches the client-side callback invoked when {@link BlockEditResultPayload} arrives. */
+    public static void setClientBlockEditListener(Consumer<BlockEditResultPayload> listener) {
+        clientBlockEditListener = listener;
+    }
+
+    /** Registers all v5 serverbound and clientbound payloads on the mod event bus. */
     public static void register(RegisterPayloadHandlersEvent event) {
         PayloadRegistrar registrar = event.registrar(String.valueOf(EditorProtocol.VERSION));
 
@@ -61,11 +85,17 @@ public final class NeoForgeNetwork {
                 (payload, context) -> context.enqueueWork(() -> handleSelectionBox(context, payload)));
         registrar.playToServer(ClearSelectionPayload.TYPE, ClearSelectionPayload.CODEC,
                 (payload, context) -> context.enqueueWork(() -> handleClearSelection(context)));
+        registrar.playToServer(FillSelectionPayload.TYPE, FillSelectionPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> handleFillSelection(context, payload)));
+        registrar.playToServer(HistoryReplayPayload.TYPE, HistoryReplayPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> handleHistoryReplay(context, payload)));
 
         registrar.playToClient(EditorStatePayload.TYPE, EditorStatePayload.CODEC,
                 (payload, context) -> context.enqueueWork(() -> handleClientEditorState(payload)));
         registrar.playToClient(SelectionStatePayload.TYPE, SelectionStatePayload.CODEC,
-                (payload, context) -> context.enqueueWork(() -> ClientSelectionState.apply(payload)));
+                (payload, context) -> context.enqueueWork(() -> handleClientSelectionState(payload)));
+        registrar.playToClient(BlockEditResultPayload.TYPE, BlockEditResultPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> handleClientBlockEditResult(payload)));
 
         LOGGER.info("Editor protocol v{} payloads registered", EditorProtocol.VERSION);
     }
@@ -76,6 +106,21 @@ public final class NeoForgeNetwork {
             ClientSelectionState.reset();
         }
         Consumer<EditorStatePayload> listener = clientEditorStateListener;
+        if (listener != null) {
+            listener.accept(payload);
+        }
+    }
+
+    private static void handleClientSelectionState(SelectionStatePayload payload) {
+        ClientSelectionState.apply(payload);
+        Consumer<SelectionStatePayload> listener = clientSelectionStateListener;
+        if (listener != null) {
+            listener.accept(payload);
+        }
+    }
+
+    private static void handleClientBlockEditResult(BlockEditResultPayload payload) {
+        Consumer<BlockEditResultPayload> listener = clientBlockEditListener;
         if (listener != null) {
             listener.accept(payload);
         }
@@ -125,15 +170,8 @@ public final class NeoForgeNetwork {
         if (server == null) {
             return;
         }
-        EditorSession session = ServerEditorSessions.registry().find(player.getUUID()).orElse(null);
+        EditorSession session = requireActiveSession(player, server);
         if (session == null) {
-            PacketDistributor.sendToPlayer(player, SelectionStatePayload.inactive());
-            return;
-        }
-        String playerDim = player.level().dimension().identifier().toString();
-        if (!session.matches(player.getUUID(), playerDim)) {
-            ServerEditorSessions.close(player.getUUID(), server);
-            sendInactive(player);
             return;
         }
 
@@ -169,15 +207,8 @@ public final class NeoForgeNetwork {
         if (server == null) {
             return;
         }
-        EditorSession session = ServerEditorSessions.registry().find(player.getUUID()).orElse(null);
+        EditorSession session = requireActiveSession(player, server);
         if (session == null) {
-            PacketDistributor.sendToPlayer(player, SelectionStatePayload.inactive());
-            return;
-        }
-        String playerDim = player.level().dimension().identifier().toString();
-        if (!session.matches(player.getUUID(), playerDim)) {
-            ServerEditorSessions.close(player.getUUID(), server);
-            sendInactive(player);
             return;
         }
 
@@ -208,15 +239,8 @@ public final class NeoForgeNetwork {
         if (server == null) {
             return;
         }
-        EditorSession session = ServerEditorSessions.registry().find(player.getUUID()).orElse(null);
+        EditorSession session = requireActiveSession(player, server);
         if (session == null) {
-            PacketDistributor.sendToPlayer(player, SelectionStatePayload.inactive());
-            return;
-        }
-        String playerDim = player.level().dimension().identifier().toString();
-        if (!session.matches(player.getUUID(), playerDim)) {
-            ServerEditorSessions.close(player.getUUID(), server);
-            sendInactive(player);
             return;
         }
 
@@ -224,6 +248,113 @@ public final class NeoForgeNetwork {
         session.selection().clear();
         LOGGER.info("Selection cleared for {}", player.getUUID());
         PacketDistributor.sendToPlayer(player, SelectionStatePayload.inactive());
+    }
+
+    private static void handleFillSelection(IPayloadContext context, FillSelectionPayload payload) {
+        if (!(context.player() instanceof ServerPlayer player)) {
+            return;
+        }
+        MinecraftServer server = player.level().getServer();
+        if (server == null) {
+            return;
+        }
+        EditorSession session = requireActiveSession(player, server);
+        if (session == null) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, "No active editor session"));
+            return;
+        }
+        if (!ServerEditorSessions.mayEdit(player)) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, "Missing moderator permission"));
+            return;
+        }
+        BlockBox box = session.selection().box().orElse(null);
+        if (box == null) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, "请先完成两点选区再执行填充"));
+            return;
+        }
+        Optional<String> refusal = SelectionLimits.DEFAULT.validate(box);
+        if (refusal.isPresent()) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, refusal.get()));
+            return;
+        }
+        Optional<BlockState> resolved = BlockStateCodecHelper.fromBlockStateId(payload.stateId());
+        if (resolved.isEmpty()) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, "Unknown block id: " + payload.stateId().id()));
+            return;
+        }
+
+        ServerEditorSessions.touch(player.getUUID(), server.getTickCount());
+        BlockState targetState = resolved.get();
+        String blockName = targetState.getBlock().getName().getString();
+        String summary = String.format("填充 %d×%d×%d %s",
+                box.sizeX(), box.sizeY(), box.sizeZ(), blockName);
+        ExecutionContext execCtx = ExecutionContext.creative(player.getUUID());
+        ServerLevel level = player.level();
+
+        EditTaskScheduler.enqueueFill(execCtx, level, box, targetState, summary,
+                (success, txId, affected, approxBytes, message) ->
+                        PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                                txId, success, false, affected, approxBytes, message)));
+    }
+
+    private static void handleHistoryReplay(IPayloadContext context, HistoryReplayPayload payload) {
+        if (!(context.player() instanceof ServerPlayer player)) {
+            return;
+        }
+        MinecraftServer server = player.level().getServer();
+        if (server == null) {
+            return;
+        }
+        EditorSession session = requireActiveSession(player, server);
+        if (session == null || !ServerEditorSessions.mayEdit(player)) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, true, 0, 0L, "Editor session or permission invalid"));
+            return;
+        }
+
+        ServerEditorSessions.touch(player.getUUID(), server.getTickCount());
+        long[] ids = payload.txIds();
+        List<BlockEditRecord> records = new ArrayList<>(ids.length);
+        for (long id : ids) {
+            BlockEditRecord record = ServerHistoryStore.find(player.getUUID(), id).orElse(null);
+            if (record == null) {
+                PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                        0L, false, true, 0, 0L, "历史快照已过期或不存在 (#" + id + ")"));
+                return;
+            }
+            if (!record.dimension().equals(session.dimension())) {
+                PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                        0L, false, true, 0, 0L, "历史记录属于其他维度，无法回溯"));
+                return;
+            }
+            records.add(record);
+        }
+
+        ExecutionContext execCtx = ExecutionContext.creative(player.getUUID());
+        EditTaskScheduler.enqueueReplayBatch(execCtx, player.level(), records, payload.undo(),
+                (success, txId, affected, approxBytes, message) ->
+                        PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                                txId, success, true, affected, approxBytes, message)));
+    }
+
+    private static EditorSession requireActiveSession(ServerPlayer player, MinecraftServer server) {
+        EditorSession session = ServerEditorSessions.registry().find(player.getUUID()).orElse(null);
+        if (session == null) {
+            PacketDistributor.sendToPlayer(player, SelectionStatePayload.inactive());
+            return null;
+        }
+        String playerDim = player.level().dimension().identifier().toString();
+        if (!session.matches(player.getUUID(), playerDim)) {
+            ServerEditorSessions.close(player.getUUID(), server);
+            sendInactive(player);
+            return null;
+        }
+        return session;
     }
 
     private static SelectionStatePayload currentSelectionPayload(EditorSession session) {

@@ -1,6 +1,8 @@
 package com.norman.client.viewport;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import com.norman.client.history.ClientHistoryEntry;
+import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.tool.EditorTools;
 import com.norman.openworldeditor.engine.core.camera.EditorCamera;
 import com.norman.openworldeditor.engine.core.camera.MovementInput;
@@ -115,7 +117,40 @@ public final class EditorCameraController {
     private static double lookLastX;
     private static double lookLastY;
 
+    /** History recording snapshots for camera drags & coalesced WASD/wheel flight. */
+    private static ClientHistoryEntry.CameraPose orbitStartPose;
+    private static ClientHistoryEntry.CameraPose panStartPose;
+    private static ClientHistoryEntry.CameraPose lookStartPose;
+    private static ClientHistoryEntry.CameraPose flightStartPose;
+    private static int flightIdleTicks;
+    private static final int FLIGHT_COMMIT_IDLE_TICKS = 8;
+
     private EditorCameraController() {
+    }
+
+    /** Captures the active free camera pose and view-cube mode for undo/redo history. */
+    public static ClientHistoryEntry.CameraPose capturePose() {
+        EditorCamera camera = EditorViewport.camera();
+        return new ClientHistoryEntry.CameraPose(
+                camera.x(), camera.y(), camera.z(), camera.yaw(), camera.pitch(), viewMode);
+    }
+
+    /** Restores a previously captured camera pose without generating a new history entry. */
+    public static void restorePose(ClientHistoryEntry.CameraPose pose) {
+        if (pose == null) {
+            return;
+        }
+        resetFlightRecording();
+        orbiting = false;
+        panning = false;
+        looking = false;
+        orbitStartPose = null;
+        panStartPose = null;
+        lookStartPose = null;
+        viewMode = pose.viewMode() != null ? pose.viewMode() : ViewMode.PERSPECTIVE;
+        EditorCamera camera = EditorViewport.camera();
+        camera.setPosition(pose.x(), pose.y(), pose.z());
+        camera.setRotation(pose.yaw(), pose.pitch());
     }
 
     /** Called once per client tick. */
@@ -162,15 +197,46 @@ public final class EditorCameraController {
         double beforeY = camera.y();
         double beforeZ = camera.z();
         camera.tick(new MovementInput(forward, strafe, vertical, sprint), 0.05);
+        double dx = camera.x() - beforeX;
+        double dy = camera.y() - beforeY;
+        double dz = camera.z() - beforeZ;
         if (orbiting) {
             // Keys and the drag can be combined: the pivot must travel with the camera, or the
             // orbit would turn around a point the camera has left behind.
-            pivotX += camera.x() - beforeX;
-            pivotY += camera.y() - beforeY;
-            pivotZ += camera.z() - beforeZ;
+            pivotX += dx;
+            pivotY += dy;
+            pivotZ += dz;
+        } else if (!panning && !looking) {
+            if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 1.0e-5) {
+                if (flightStartPose == null) {
+                    flightStartPose = new ClientHistoryEntry.CameraPose(
+                            beforeX, beforeY, beforeZ, camera.yaw(), camera.pitch(), viewMode);
+                }
+                flightIdleTicks = 0;
+            } else if (flightStartPose != null) {
+                if (++flightIdleTicks >= FLIGHT_COMMIT_IDLE_TICKS) {
+                    ClientHistoryEntry.CameraPose after = capturePose();
+                    ClientHistoryEntry.CameraPose start = flightStartPose;
+                    resetFlightRecording();
+                    ClientHistoryManager.recordCameraChange(start, after, "移动视角");
+                }
+            }
         }
         // Must run after the movement: the player is the chunk-loading anchor (see syncPlayer).
         syncPlayer(client, camera);
+    }
+
+    private static void resetFlightRecording() {
+        flightStartPose = null;
+        flightIdleTicks = 0;
+    }
+
+    private static void flushFlightRecording() {
+        if (flightStartPose != null) {
+            ClientHistoryEntry.CameraPose start = flightStartPose;
+            resetFlightRecording();
+            ClientHistoryManager.recordCameraChange(start, capturePose(), "移动视角");
+        }
     }
 
     /** True while a right-drag trackball orbit is in progress. */
@@ -253,11 +319,14 @@ public final class EditorCameraController {
         if (mode == null || mode == viewMode) {
             return;
         }
+        flushFlightRecording();
+        ClientHistoryEntry.CameraPose beforePose = capturePose();
         endOrbit();
         endPan();
         endLook();
         if (mode == ViewMode.PERSPECTIVE) {
             viewMode = ViewMode.PERSPECTIVE;
+            ClientHistoryManager.recordCameraChange(beforePose, capturePose(), "视角 透视");
             return;
         }
         if (!EditorViewport.isActive()) {
@@ -279,6 +348,7 @@ public final class EditorCameraController {
                 pivotX - newView[0] * distance,
                 pivotY - newView[1] * distance,
                 pivotZ - newView[2] * distance);
+        ClientHistoryManager.recordCameraChange(beforePose, capturePose(), "切换视角 " + mode.name());
         ViewportLog.event("view mode: {} (pivot {}, distance {} blocks)",
                 mode, ViewportLog.pos(pivotX, pivotY, pivotZ),
                 String.format("%.1f", distance));
@@ -287,9 +357,13 @@ public final class EditorCameraController {
     /** Returns to free navigation without moving the camera (used when the editor closes). */
     public static void resetViewMode() {
         viewMode = ViewMode.PERSPECTIVE;
-        endOrbit();
-        endPan();
-        endLook();
+        resetFlightRecording();
+        orbitStartPose = null;
+        panStartPose = null;
+        lookStartPose = null;
+        orbiting = false;
+        panning = false;
+        looking = false;
     }
 
     /**
@@ -301,6 +375,8 @@ public final class EditorCameraController {
         if (!EditorViewport.isActive()) {
             return;
         }
+        flushFlightRecording();
+        ClientHistoryEntry.CameraPose beforePose = capturePose();
         if (viewMode != ViewMode.PERSPECTIVE) {
             viewMode = ViewMode.PERSPECTIVE;
             ViewportLog.event("view mode unlocked to PERSPECTIVE by right-drag orbit");
@@ -318,6 +394,7 @@ public final class EditorCameraController {
         }
         orbitLastX = mouseX;
         orbitLastY = mouseY;
+        orbitStartPose = beforePose;
         orbiting = true;
         ViewportLog.event("orbit begin: pivot {}, distance {} blocks",
                 ViewportLog.pos(pivotX, pivotY, pivotZ),
@@ -373,7 +450,13 @@ public final class EditorCameraController {
     }
 
     public static void endOrbit() {
+        boolean wasOrbiting = orbiting;
         orbiting = false;
+        ClientHistoryEntry.CameraPose start = orbitStartPose;
+        orbitStartPose = null;
+        if (wasOrbiting && start != null) {
+            ClientHistoryManager.recordCameraChange(start, capturePose(), "旋转视角");
+        }
     }
 
     /**
@@ -388,6 +471,8 @@ public final class EditorCameraController {
         if (!EditorViewport.isActive()) {
             return;
         }
+        flushFlightRecording();
+        ClientHistoryEntry.CameraPose beforePose = capturePose();
         endOrbit();
         endLook();
         EditorCamera camera = EditorViewport.camera();
@@ -400,6 +485,7 @@ public final class EditorCameraController {
         panAnchorX = camera.x() + direction[0] * panDistance;
         panAnchorY = camera.y() + direction[1] * panDistance;
         panAnchorZ = camera.z() + direction[2] * panDistance;
+        panStartPose = beforePose;
         panning = true;
         ViewportLog.event("pan begin: anchor {}, distance {} blocks",
                 ViewportLog.pos(panAnchorX, panAnchorY, panAnchorZ),
@@ -423,7 +509,13 @@ public final class EditorCameraController {
     }
 
     public static void endPan() {
+        boolean wasPanning = panning;
         panning = false;
+        ClientHistoryEntry.CameraPose start = panStartPose;
+        panStartPose = null;
+        if (wasPanning && start != null) {
+            ClientHistoryManager.recordCameraChange(start, capturePose(), "平移视角");
+        }
     }
 
     /**
@@ -433,12 +525,15 @@ public final class EditorCameraController {
         if (!EditorViewport.isActive()) {
             return;
         }
+        flushFlightRecording();
+        ClientHistoryEntry.CameraPose beforePose = capturePose();
         if (viewMode != ViewMode.PERSPECTIVE) {
             viewMode = ViewMode.PERSPECTIVE;
             ViewportLog.event("view mode unlocked to PERSPECTIVE by middle-drag look");
         }
         endOrbit();
         endPan();
+        lookStartPose = beforePose;
         looking = true;
         lookLastX = mouseX;
         lookLastY = mouseY;
@@ -461,7 +556,13 @@ public final class EditorCameraController {
     }
 
     public static void endLook() {
+        boolean wasLooking = looking;
         looking = false;
+        ClientHistoryEntry.CameraPose start = lookStartPose;
+        lookStartPose = null;
+        if (wasLooking && start != null) {
+            ClientHistoryManager.recordCameraChange(start, capturePose(), "调整视角");
+        }
     }
 
     private static boolean isRightButtonDown(Minecraft client) {
@@ -477,6 +578,10 @@ public final class EditorCameraController {
     /** Moves the camera along its view direction, in blocks (wheel dolly). */
     public static void dolly(double blocks) {
         EditorCamera camera = EditorViewport.camera();
+        if (!panning && !orbiting && !looking && flightStartPose == null) {
+            flightStartPose = capturePose();
+        }
+        flightIdleTicks = 0;
         double[] view = camera.viewVector();
         double dx = view[0] * blocks;
         double dy = view[1] * blocks;

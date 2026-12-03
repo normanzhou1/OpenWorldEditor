@@ -27,6 +27,9 @@
   "tool.openworldeditor.camera_move.name": "相机移动 (1)",
   "tool.openworldeditor.box_select.name": "盒选工具 (2)",
   "status.openworldeditor.tool.camera_move": "左键 - 拖动画布    ·    中键 - 视角    ·    右键 - 旋转    ·    滚轮 - 缩放    ·    WASD/空格/Shift - 移动",
-  "status.openworldeditor.tool.box_select": "左键 - 选角/拖箭头微调    ·    Enter - 固定    ·    Del - 取消    ·    Ctrl+滚轮 - 浮空选点",
-  "message.openworldeditor.enter_refused": "无法打开编辑器：需要管理员权限或服务端会话数已达上限"
+  "status.openworldeditor.tool.box_select": "左键 - 选角/调箭头  ·  Ctrl+F - 填充  ·  Q - 取色器  ·  Ctrl+Z/Y - 撤销/重做",
+  "message.openworldeditor.enter_refused": "无法打开编辑器：需要管理员权限或服务端会话数已达上限",
+  "message.openworldeditor.eyedropper_picked": "已采样方块：%s",
+  "message.openworldeditor.no_selection": "请先用两个角点框定选区再执行填充",
+  "message.openworldeditor.edit_busy": "上一项世界编辑或历史回溯尚未完成，请稍候"
 }
