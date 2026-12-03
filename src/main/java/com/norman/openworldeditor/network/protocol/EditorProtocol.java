@@ -14,7 +14,7 @@ import net.minecraft.resources.Identifier;
 public final class EditorProtocol {
 
     /** Bumped whenever the payload set or any field layout changes. */
-    public static final int VERSION = 5;
+    public static final int VERSION = 6;
 
     public static final Identifier ENTER_EDITOR =
             Identifier.fromNamespaceAndPath("openworldeditor", "enter_editor");
@@ -35,6 +35,9 @@ public final class EditorProtocol {
     /** C2S: fill the active selection with the chosen block state. */
     public static final Identifier FILL_SELECTION =
             Identifier.fromNamespaceAndPath("openworldeditor", "fill_selection");
+    /** C2S: planarize terrain inside a region to a datum elevation with foundation infill. */
+    public static final Identifier PLANARIZE =
+            Identifier.fromNamespaceAndPath("openworldeditor", "planarize");
     /** C2S: replay one or more block transactions in undo or redo direction. */
     public static final Identifier HISTORY_REPLAY =
             Identifier.fromNamespaceAndPath("openworldeditor", "history_replay");

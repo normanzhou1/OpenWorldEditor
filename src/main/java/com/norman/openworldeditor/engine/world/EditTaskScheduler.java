@@ -2,6 +2,7 @@ package com.norman.openworldeditor.engine.world;
 
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.world.ExecutionContext;
+import com.norman.openworldeditor.engine.core.world.PlanarizeOptions;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.common.NeoForge;
@@ -59,6 +60,25 @@ public final class EditTaskScheduler {
             WorldEditJob.CompletionListener listener) {
         WorldEditJob job = WorldEditJob.forFill(context, level, box, targetState, summary, listener);
         enqueue(context.playerId(), job);
+    }
+
+    /** Enqueues a datum-plane foundation planarize transaction. */
+    public static void enqueuePlanarize(
+            ExecutionContext context,
+            ServerLevel level,
+            BlockBox box,
+            BlockState foundationState,
+            PlanarizeOptions options,
+            String summary,
+            WorldEditJob.CompletionListener listener) {
+        WorldEditJob job = WorldEditJob.forPlanarize(
+                context, level, box, foundationState, options, summary, listener);
+        enqueue(context.playerId(), job);
+    }
+
+    /** Enqueues a pre-built job (used by automated GameTests verifying fault rollback). */
+    public static void enqueueCustomJob(WorldEditJob job) {
+        enqueue(job.context().playerId(), job);
     }
 
     /** Enqueues an ordered batch of history replay transactions (undo or redo). */

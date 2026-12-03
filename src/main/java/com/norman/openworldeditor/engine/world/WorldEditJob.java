@@ -3,6 +3,8 @@ package com.norman.openworldeditor.engine.world;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
 import com.norman.openworldeditor.engine.core.world.ExecutionContext;
+import com.norman.openworldeditor.engine.core.world.PlanarizeOptions;
+import com.norman.openworldeditor.engine.core.world.TerrainPlanarizer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -22,6 +24,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -50,13 +53,20 @@ public final class WorldEditJob {
         void onComplete(boolean success, long txId, int affectedBlocks, long approxBytes, String errorMessage);
     }
 
+    private record PlanarizeSpec(
+            BlockState foundationState,
+            PlanarizeOptions options,
+            TerrainPlanarizer.BlockClassifier<BlockState> classifier) {
+    }
+
     private final ExecutionContext context;
     private final ServerLevel level;
     private final BlockBox rawBox;
     private final BlockState fillTargetState;
+    private final PlanarizeSpec planarizeSpec;
     private final BlockEditRecord replayRecord;
     private final boolean undo;
-    private final String summary;
+    private String resultSummary;
     private final CompletionListener listener;
 
     private Phase phase = Phase.PRE_FLIGHT;
@@ -73,6 +83,7 @@ public final class WorldEditJob {
 
     private int cursor;
     private int affectedBlocks;
+    private int testFailAtPhaseACursor = -1;
     private boolean ticketsAcquired;
     private boolean finished;
 
@@ -81,6 +92,7 @@ public final class WorldEditJob {
             ServerLevel level,
             BlockBox rawBox,
             BlockState fillTargetState,
+            PlanarizeSpec planarizeSpec,
             BlockEditRecord replayRecord,
             boolean undo,
             String summary,
@@ -89,9 +101,10 @@ public final class WorldEditJob {
         this.level = level;
         this.rawBox = rawBox;
         this.fillTargetState = fillTargetState;
+        this.planarizeSpec = planarizeSpec;
         this.replayRecord = replayRecord;
         this.undo = undo;
-        this.summary = summary;
+        this.resultSummary = summary;
         this.listener = listener;
     }
 
@@ -102,7 +115,27 @@ public final class WorldEditJob {
             BlockState targetState,
             String summary,
             CompletionListener listener) {
-        return new WorldEditJob(context, level, rawBox, targetState, null, false, summary, listener);
+        return new WorldEditJob(context, level, rawBox, targetState, null, null, false, summary, listener);
+    }
+
+    public static WorldEditJob forPlanarize(
+            ExecutionContext context,
+            ServerLevel level,
+            BlockBox rawBox,
+            BlockState foundationState,
+            PlanarizeOptions options,
+            String summary,
+            CompletionListener listener) {
+        return new WorldEditJob(
+                context,
+                level,
+                rawBox,
+                null,
+                new PlanarizeSpec(foundationState, options, TerrainBlockClassifier.INSTANCE),
+                null,
+                false,
+                summary,
+                listener);
     }
 
     public static WorldEditJob forReplay(
@@ -111,7 +144,13 @@ public final class WorldEditJob {
             BlockEditRecord record,
             boolean undo,
             CompletionListener listener) {
-        return new WorldEditJob(context, level, record.box(), null, record, undo, record.summary(), listener);
+        return new WorldEditJob(context, level, record.box(), null, null, record, undo, record.summary(), listener);
+    }
+
+    /** Test-only fault injection hook causing an exception during Phase A at {@code failCursor}. */
+    public WorldEditJob withTestFailAtPhaseACursor(int failCursor) {
+        this.testFailAtPhaseACursor = failCursor;
+        return this;
     }
 
     public ExecutionContext context() {
@@ -235,6 +274,12 @@ public final class WorldEditJob {
             afterVolume = replayRecord.afterVolume();
             sourceVolume = undo ? beforeVolume : afterVolume;
             phase = Phase.PHASE_A_SILENT_WRITE;
+        } else if (planarizeSpec != null) {
+            beforeVolume = PalettedVolume.empty(
+                    box.sizeX(), box.sizeY(), box.sizeZ(), Blocks.AIR.defaultBlockState());
+            afterVolume = null;
+            sourceVolume = null;
+            phase = Phase.SNAPSHOT;
         } else {
             beforeVolume = PalettedVolume.empty(
                     box.sizeX(), box.sizeY(), box.sizeZ(), Blocks.AIR.defaultBlockState());
@@ -268,6 +313,21 @@ public final class WorldEditJob {
                 return false;
             }
         }
+        if (planarizeSpec != null) {
+            TerrainPlanarizer.Plan<BlockState, CompoundTag> plan = TerrainPlanarizer.compute(
+                    box,
+                    beforeVolume,
+                    Blocks.AIR.defaultBlockState(),
+                    planarizeSpec.foundationState(),
+                    planarizeSpec.options(),
+                    planarizeSpec.classifier());
+            afterVolume = plan.targetVolume();
+            sourceVolume = afterVolume;
+            resultSummary = resultSummary + "（清 " + plan.clearedBlocks()
+                    + " / 填 " + plan.filledBlocks()
+                    + (plan.skippedProtectedBlocks() > 0 ? " / 保护 " + plan.skippedProtectedBlocks() : "")
+                    + "）";
+        }
         cursor = 0;
         phase = Phase.PHASE_A_SILENT_WRITE;
         return true;
@@ -280,6 +340,9 @@ public final class WorldEditJob {
             ServerChunkCache chunkSource = level.getChunkSource();
             var registries = level.registryAccess();
             while (cursor < total) {
+                if (testFailAtPhaseACursor >= 0 && cursor == testFailAtPhaseACursor) {
+                    throw new IllegalStateException("Injected 2PC test failure at cursor " + cursor);
+                }
                 BlockPos pos = writeOrder.get(cursor);
                 int lx = pos.getX() - box.minX();
                 int ly = pos.getY() - box.minY();
@@ -301,7 +364,13 @@ public final class WorldEditJob {
                 LevelChunk chunk = getLoadedChunk(chunkSource, pos.getX() >> 4, pos.getZ() >> 4);
                 BlockState oldState = chunk.getBlockState(pos);
                 boolean hasOldBe = oldState.hasBlockEntity();
-                boolean changed = oldState != targetState || hasOldBe || targetBeTag != null;
+                boolean changed;
+                if (planarizeSpec != null) {
+                    CompoundTag oldBeTag = beforeVolume.blockEntity(lx, ly, lz);
+                    changed = oldState != targetState || !Objects.equals(oldBeTag, targetBeTag);
+                } else {
+                    changed = oldState != targetState || hasOldBe || targetBeTag != null;
+                }
 
                 if (changed) {
                     if (hasOldBe) {
@@ -502,13 +571,13 @@ public final class WorldEditJob {
                     box,
                     beforeVolume,
                     afterVolume,
-                    summary,
+                    resultSummary,
                     bytes);
             ServerHistoryStore.put(context.playerId(), record);
         }
         finished = true;
         if (listener != null) {
-            listener.onComplete(true, txId, affectedBlocks, bytes, summary);
+            listener.onComplete(true, txId, affectedBlocks, bytes, resultSummary);
         }
     }
 

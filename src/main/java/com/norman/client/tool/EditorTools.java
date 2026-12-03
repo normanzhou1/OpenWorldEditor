@@ -1,5 +1,7 @@
 package com.norman.client.tool;
 
+import net.minecraft.client.Minecraft;
+
 import java.util.Objects;
 
 /**
@@ -9,6 +11,7 @@ public final class EditorTools {
 
     public static final CameraMoveTool CAMERA_MOVE = new CameraMoveTool();
     public static final BoxSelectTool BOX_SELECT = new BoxSelectTool();
+    public static final FoundationTool FOUNDATION = new FoundationTool();
 
     private static EditorTool active = CAMERA_MOVE;
 
@@ -28,11 +31,15 @@ public final class EditorTools {
         }
         active.onDeactivate();
         active = tool;
+        if (tool == FOUNDATION) {
+            FOUNDATION.ensureDatumInitialized(Minecraft.getInstance());
+        }
     }
 
     /** Deactivates the active tool and resets back to {@link #CAMERA_MOVE}. */
     public static void reset() {
         BOX_SELECT.resetSessionState();
+        FOUNDATION.resetSessionState();
         active.onDeactivate();
         active = CAMERA_MOVE;
     }

@@ -4,51 +4,87 @@ import com.lowdragmc.lowdraglib2.editor.ui.View;
 import com.lowdragmc.lowdraglib2.gui.texture.Icons;
 import com.lowdragmc.lowdraglib2.gui.texture.SpriteTexture;
 import com.lowdragmc.lowdraglib2.gui.ui.UIElement;
+import com.lowdragmc.lowdraglib2.gui.ui.data.ScrollDisplay;
+import com.lowdragmc.lowdraglib2.gui.ui.data.ScrollerMode;
 import com.lowdragmc.lowdraglib2.gui.ui.data.TextWrap;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Button;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Label;
+import com.lowdragmc.lowdraglib2.gui.ui.elements.ScrollerView;
+import com.lowdragmc.lowdraglib2.gui.ui.elements.TextField;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
 import com.lowdragmc.lowdraglib2.gui.ui.styletemplate.Sprites;
+import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.EditorTool;
 import com.norman.client.tool.EditorTools;
+import com.norman.client.tool.FoundationTool;
 import dev.vfyjxf.taffy.style.AlignItems;
 import dev.vfyjxf.taffy.style.FlexDirection;
+import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 
 /**
- * Axiom-style left tool pane: a 4x4 tool grid on top and a live tool-options section below.
+ * Axiom-style left tool pane: a 4x4 tool grid on top and a scrollable live tool-options section below.
  */
 public class ToolBarView extends View {
 
     private static final int CELL_SIZE = 24;
+    private static final int EMERALD_BASE = 0xFF1F6E4A;
+    private static final int EMERALD_HOVER = 0xFF288D5F;
+    private static final int EMERALD_PRESSED = 0xFF165236;
 
     private final Button cameraButton = toolButton(Icons.MOVE, "相机移动 (1)", EditorTools.CAMERA_MOVE);
     private final Button boxSelectButton = toolButton(Icons.GRID, "盒选工具 (2)", EditorTools.BOX_SELECT);
+    private final Button foundationButton = toolButton(Icons.PAGE_FIT, "基准地基工具 (3)", EditorTools.FOUNDATION);
+
     private final Label airModeLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 8.0f);
     private final Button airModeButton = new Button();
+
+    private final TextField datumYField = new TextField();
+    private final Button pickDatumButton = smallActionButton("吸取基准高度");
+    private final Button clearAboveButton = smallActionButton("清上方：开");
+    private final Button clearHeightButton = smallActionButton("高 32");
+    private final Button fillBelowButton = smallActionButton("填下方：开");
+    private final Button fillDepthButton = smallActionButton("深 16");
+    private final Button protectStructuresButton = smallActionButton("保护建筑：开");
+    private final Button pinGridButton = smallActionButton("常驻绿网：关");
+    private final Label materialLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.5f);
+    private final Button executeVisibleButton = new Button();
+    private final Button executeSelectionButton = smallActionButton("平整当前选区");
+
     private final UIElement cameraOptions = buildCameraOptions();
     private final UIElement boxSelectOptions = buildBoxSelectOptions();
+    private final UIElement foundationOptions = buildFoundationOptions();
 
     private EditorTool shownTool;
     private boolean shownAirMode;
     private long shownAirDistance = -1L;
+
+    private int shownDatumY = Integer.MIN_VALUE;
+    private boolean shownPickingDatum;
+    private boolean shownClearAbove;
+    private int shownClearHeight = -1;
+    private boolean shownFillBelow;
+    private int shownFillDepth = -1;
+    private boolean shownProtect;
+    private boolean shownPinned;
+    private String shownMaterial = "";
 
     public ToolBarView() {
         super("view.openworldeditor.tools");
         setFloatable(false);
         style(style -> style.backgroundTexture(AxiomTheme.fill(AxiomTheme.PANEL_DARK)));
 
-        var root = new UIElement();
-        root.layout(layout -> layout
-                .widthPercent(100)
-                .heightPercent(100)
-                .flexDirection(FlexDirection.COLUMN)
-                .paddingAll(2)
-                .gapAll(2));
-        addChildren(root);
+        var scroller = new ScrollerView();
+        scroller.layout(layout -> layout.widthPercent(100).heightPercent(100));
+        scroller.scrollerStyle(style -> style
+                .mode(ScrollerMode.VERTICAL)
+                .verticalScrollDisplay(ScrollDisplay.AUTO)
+                .horizontalScrollDisplay(ScrollDisplay.NEVER)
+                .scrollerViewStyle(2));
 
-        root.addChildren(new PanelSection(Component.literal("工具面板"), toolGrid()));
-        root.addChildren(new PanelSection(Component.literal("工具选项"), toolOptionsContainer()));
+        scroller.addScrollViewChild(new PanelSection(Component.literal("工具面板"), toolGrid()));
+        scroller.addScrollViewChild(new PanelSection(Component.literal("工具选项"), toolOptionsContainer()));
+        addChildren(scroller);
 
         syncActiveTool(true);
         addEventListener(UIEvents.TICK, event -> syncActiveTool(false));
@@ -74,6 +110,8 @@ public class ToolBarView extends View {
                     rowElement.addChildren(cameraButton);
                 } else if (row == 0 && column == 1) {
                     rowElement.addChildren(boxSelectButton);
+                } else if (row == 0 && column == 2) {
+                    rowElement.addChildren(foundationButton);
                 } else {
                     rowElement.addChildren(emptyCell());
                 }
@@ -108,7 +146,7 @@ public class ToolBarView extends View {
         container.layout(layout -> layout
                 .widthPercent(100)
                 .flexDirection(FlexDirection.COLUMN));
-        container.addChildren(cameraOptions, boxSelectOptions);
+        container.addChildren(cameraOptions, boxSelectOptions, foundationOptions);
         return container;
     }
 
@@ -160,6 +198,131 @@ public class ToolBarView extends View {
         return content;
     }
 
+    private UIElement buildFoundationOptions() {
+        var content = optionsColumn();
+        var name = AxiomTheme.label(Component.literal("基准地基工具 (3)"), 0xFF5CFFAE, 9.0f);
+        name.layout(layout -> layout.widthPercent(100));
+
+        var yRow = new UIElement();
+        yRow.layout(layout -> layout
+                .widthPercent(100)
+                .height(15)
+                .flexDirection(FlexDirection.ROW)
+                .alignItems(AlignItems.CENTER)
+                .gapAll(2));
+        var yCaption = AxiomTheme.label(Component.literal("Y"), 0xFF7CFFB2, 8.0f);
+        yCaption.layout(layout -> layout.width(8));
+        var minusBtn = smallActionButton("-1");
+        minusBtn.layout(layout -> layout.width(18).height(14));
+        minusBtn.setOnClick(e -> {
+            EditorTools.FOUNDATION.nudgeDatumY(Minecraft.getInstance(), -1);
+            syncFoundationOptions(true);
+        });
+        datumYField.setAnyString();
+        datumYField.layout(layout -> layout.flex(1).height(14));
+        datumYField.setTextResponder(text -> {
+            try {
+                int parsed = Integer.parseInt(text.trim());
+                EditorTools.FOUNDATION.setDatumY(Minecraft.getInstance(), parsed);
+            } catch (NumberFormatException ignored) {
+            }
+        });
+        var plusBtn = smallActionButton("+1");
+        plusBtn.layout(layout -> layout.width(18).height(14));
+        plusBtn.setOnClick(e -> {
+            EditorTools.FOUNDATION.nudgeDatumY(Minecraft.getInstance(), 1);
+            syncFoundationOptions(true);
+        });
+        yRow.addChildren(yCaption, minusBtn, datumYField, plusBtn);
+
+        pickDatumButton.setOnClick(e -> {
+            EditorTools.FOUNDATION.togglePickingDatumY();
+            syncFoundationOptions(true);
+        });
+
+        var clearRow = new UIElement();
+        clearRow.layout(layout -> layout.widthPercent(100).height(14).flexDirection(FlexDirection.ROW).gapAll(2));
+        clearAboveButton.layout(layout -> layout.flex(1).height(14));
+        clearAboveButton.setOnClick(e -> {
+            EditorTools.FOUNDATION.toggleClearAbove();
+            syncFoundationOptions(true);
+        });
+        clearHeightButton.layout(layout -> layout.width(34).height(14));
+        clearHeightButton.setOnClick(e -> {
+            EditorTools.FOUNDATION.cycleClearAboveHeight();
+            syncFoundationOptions(true);
+        });
+        clearRow.addChildren(clearAboveButton, clearHeightButton);
+
+        var fillRow = new UIElement();
+        fillRow.layout(layout -> layout.widthPercent(100).height(14).flexDirection(FlexDirection.ROW).gapAll(2));
+        fillBelowButton.layout(layout -> layout.flex(1).height(14));
+        fillBelowButton.setOnClick(e -> {
+            EditorTools.FOUNDATION.toggleFillBelow();
+            syncFoundationOptions(true);
+        });
+        fillDepthButton.layout(layout -> layout.width(34).height(14));
+        fillDepthButton.setOnClick(e -> {
+            EditorTools.FOUNDATION.cycleFillBelowDepth();
+            syncFoundationOptions(true);
+        });
+        fillRow.addChildren(fillBelowButton, fillDepthButton);
+
+        protectStructuresButton.setOnClick(e -> {
+            EditorTools.FOUNDATION.toggleProtectStructures();
+            syncFoundationOptions(true);
+        });
+        pinGridButton.setOnClick(e -> {
+            EditorTools.FOUNDATION.toggleGridPinned();
+            syncFoundationOptions(true);
+        });
+
+        materialLabel.textStyle(style -> style.textWrap(TextWrap.HIDE));
+        materialLabel.layout(layout -> layout.widthPercent(100));
+
+        executeVisibleButton.setText(Component.literal("一键平整视野绿网"));
+        executeVisibleButton.setFocusable(false);
+        executeVisibleButton.layout(layout -> layout.widthPercent(100).height(16));
+        executeVisibleButton.textStyle(style -> style.textColor(0xFFFFFFFF).fontSize(8.5f));
+        executeVisibleButton.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(EMERALD_BASE))
+                .hoverTexture(AxiomTheme.fill(EMERALD_HOVER))
+                .pressedTexture(AxiomTheme.fill(EMERALD_PRESSED)));
+        executeVisibleButton.setOnClick(e -> EditorTools.FOUNDATION.executePlanarizeVisibleGrid(Minecraft.getInstance()));
+
+        executeSelectionButton.setOnClick(e -> EditorTools.FOUNDATION.executePlanarize(Minecraft.getInstance()));
+
+        content.addChildren(name,
+                yRow,
+                pickDatumButton,
+                clearRow,
+                fillRow,
+                protectStructuresButton,
+                pinGridButton,
+                materialLabel,
+                executeVisibleButton,
+                executeSelectionButton,
+                hint("左键绿网：定选区角点 1 / 2"),
+                hint("Ctrl+滚轮 / Alt+滚轮：调 Y（Ctrl+Alt ±4）"),
+                hint("PgUp / PgDn：Y ±1 微调"),
+                hint("材质来自右侧「选择的方块」"),
+                hint("Ctrl+Z / Ctrl+Y：撤销 / 重做"));
+        return content;
+    }
+
+    private static Button smallActionButton(String initialText) {
+        var btn = new Button();
+        btn.setText(Component.literal(initialText));
+        btn.setFocusable(false);
+        btn.layout(layout -> layout.widthPercent(100).height(14));
+        btn.textStyle(style -> style.textColor(AxiomTheme.TEXT).fontSize(7.5f));
+        btn.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(AxiomTheme.CELL))
+                .hoverTexture(AxiomTheme.fill(AxiomTheme.HEADER))
+                .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
+        return btn;
+    }
+
     private static UIElement optionsColumn() {
         var content = new UIElement();
         content.layout(layout -> layout
@@ -182,12 +345,67 @@ public class ToolBarView extends View {
             shownTool = active;
             styleToolButton(cameraButton, active == EditorTools.CAMERA_MOVE);
             styleToolButton(boxSelectButton, active == EditorTools.BOX_SELECT);
+            styleToolButton(foundationButton, active == EditorTools.FOUNDATION);
             cameraOptions.setDisplay(active == EditorTools.CAMERA_MOVE);
             boxSelectOptions.setDisplay(active == EditorTools.BOX_SELECT);
+            foundationOptions.setDisplay(active == EditorTools.FOUNDATION);
         }
         if (active == EditorTools.BOX_SELECT) {
             syncAirMode(force);
+        } else if (active == EditorTools.FOUNDATION) {
+            syncFoundationOptions(force);
         }
+    }
+
+    private void syncFoundationOptions(boolean force) {
+        FoundationTool f = EditorTools.FOUNDATION;
+        int datumY = f.datumY();
+        boolean picking = f.isPickingDatumY();
+        boolean clearAbove = f.isClearAbove();
+        int clearH = f.clearAboveHeight();
+        boolean fillBelow = f.isFillBelow();
+        int fillD = f.fillBelowDepth();
+        boolean protect = f.isProtectStructures();
+        boolean pinned = f.isGridPinned();
+        String matName = ClientBlockPalette.selected().getBlock().getName().getString();
+
+        if (!force
+                && datumY == shownDatumY
+                && picking == shownPickingDatum
+                && clearAbove == shownClearAbove
+                && clearH == shownClearHeight
+                && fillBelow == shownFillBelow
+                && fillD == shownFillDepth
+                && protect == shownProtect
+                && pinned == shownPinned
+                && matName.equals(shownMaterial)) {
+            return;
+        }
+        shownDatumY = datumY;
+        shownPickingDatum = picking;
+        shownClearAbove = clearAbove;
+        shownClearHeight = clearH;
+        shownFillBelow = fillBelow;
+        shownFillDepth = fillD;
+        shownProtect = protect;
+        shownPinned = pinned;
+        shownMaterial = matName;
+
+        if (!datumYField.isFocused()) {
+            datumYField.setText(String.valueOf(datumY));
+        }
+        pickDatumButton.setText(Component.literal(picking ? "请点击世界方块... (取消)" : "吸取基准高度 Y"));
+        pickDatumButton.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(picking ? EMERALD_BASE : AxiomTheme.CELL))
+                .hoverTexture(AxiomTheme.fill(picking ? EMERALD_HOVER : AxiomTheme.HEADER))
+                .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
+        clearAboveButton.setText(Component.literal(clearAbove ? "清上方：开" : "清上方：关"));
+        clearHeightButton.setText(Component.literal("高" + clearH));
+        fillBelowButton.setText(Component.literal(fillBelow ? "填下方：开" : "填下方：关"));
+        fillDepthButton.setText(Component.literal("深" + fillD));
+        protectStructuresButton.setText(Component.literal(protect ? "保护建筑：开" : "保护建筑：关"));
+        pinGridButton.setText(Component.literal(pinned ? "常驻绿网：开" : "常驻绿网：关"));
+        materialLabel.setText(Component.literal("地基材质：" + matName));
     }
 
     private void syncAirMode(boolean force) {

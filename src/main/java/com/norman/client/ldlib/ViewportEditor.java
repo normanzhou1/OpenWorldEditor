@@ -133,6 +133,10 @@ public class ViewportEditor extends Editor {
                     () -> ClientHistoryManager.redo(Minecraft.getInstance()));
             menu.leaf(Component.literal("填充选区 (Ctrl+F)"),
                     () -> ClientBlockPalette.requestFillSelection(Minecraft.getInstance()));
+            menu.leaf(Component.literal("一键平整视野绿网"),
+                    () -> EditorTools.FOUNDATION.executePlanarizeVisibleGrid(Minecraft.getInstance()));
+            menu.leaf(Component.literal("平整当前选区"),
+                    () -> EditorTools.FOUNDATION.executePlanarize(Minecraft.getInstance()));
             menu.leaf(Component.literal("搜索方块"), () -> {
                 if (cameraView != null) {
                     cameraView.openBlockPicker();
@@ -157,6 +161,7 @@ public class ViewportEditor extends Editor {
         addMenu(Component.literal("工具"), menu -> {
             menu.leaf(Component.literal("相机移动 (1)"), () -> EditorTools.select(EditorTools.CAMERA_MOVE));
             menu.leaf(Component.literal("盒选工具 (2)"), () -> EditorTools.select(EditorTools.BOX_SELECT));
+            menu.leaf(Component.literal("基准地基工具 (3)"), () -> EditorTools.select(EditorTools.FOUNDATION));
         });
         addMenu(Component.literal("帮助"), menu ->
                 menu.disabledLeaf(Component.literal("OpenWorldEditor 26.2 · LDLib2")));

@@ -29,6 +29,9 @@ public final class EditorKeybinds {
     private static boolean frameModeWasDown;
     private static boolean tool1WasDown;
     private static boolean tool2WasDown;
+    private static boolean tool3WasDown;
+    private static boolean datumUpWasDown;
+    private static boolean datumDownWasDown;
     private static boolean airToggleWasDown;
     private static boolean lockSelectionWasDown;
     private static boolean clearSelectionWasDown;
@@ -75,33 +78,65 @@ public final class EditorKeybinds {
         if (!EditorViewport.isActive() || EditorSession.isTextInputFocused()) {
             tool1WasDown = false;
             tool2WasDown = false;
+            tool3WasDown = false;
             return;
         }
-        boolean down1 = InputConstants.isKeyDown(client.getWindow(), GLFW.GLFW_KEY_1);
+        var window = client.getWindow();
+        boolean down1 = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_1);
         if (down1 && !tool1WasDown) {
             EditorTools.select(EditorTools.CAMERA_MOVE);
         }
         tool1WasDown = down1;
 
-        boolean down2 = InputConstants.isKeyDown(client.getWindow(), GLFW.GLFW_KEY_2);
+        boolean down2 = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_2);
         if (down2 && !tool2WasDown) {
             EditorTools.select(EditorTools.BOX_SELECT);
         }
         tool2WasDown = down2;
+
+        boolean down3 = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_3);
+        if (down3 && !tool3WasDown) {
+            EditorTools.select(EditorTools.FOUNDATION);
+        }
+        tool3WasDown = down3;
     }
 
     private static void pollToolActions(Minecraft client) {
-        if (!EditorViewport.isActive()
-                || EditorSession.isTextInputFocused()
-                || EditorTools.active() != EditorTools.BOX_SELECT) {
+        if (!EditorViewport.isActive() || EditorSession.isTextInputFocused()) {
             airToggleWasDown = false;
+            datumUpWasDown = false;
+            datumDownWasDown = false;
             return;
         }
-        boolean downX = InputConstants.isKeyDown(client.getWindow(), GLFW.GLFW_KEY_X);
-        if (downX && !airToggleWasDown) {
-            EditorTools.BOX_SELECT.toggleAirTargetMode();
+        var window = client.getWindow();
+        if (EditorTools.active() == EditorTools.BOX_SELECT) {
+            boolean downX = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_X);
+            if (downX && !airToggleWasDown) {
+                EditorTools.BOX_SELECT.toggleAirTargetMode();
+            }
+            airToggleWasDown = downX;
+        } else {
+            airToggleWasDown = false;
         }
-        airToggleWasDown = downX;
+
+        if (EditorTools.active() == EditorTools.FOUNDATION) {
+            boolean downUp = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_PAGE_UP)
+                    || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_BRACKET);
+            if (downUp && !datumUpWasDown) {
+                EditorTools.FOUNDATION.nudgeDatumY(client, 1);
+            }
+            datumUpWasDown = downUp;
+
+            boolean downDown = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_PAGE_DOWN)
+                    || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_BRACKET);
+            if (downDown && !datumDownWasDown) {
+                EditorTools.FOUNDATION.nudgeDatumY(client, -1);
+            }
+            datumDownWasDown = downDown;
+        } else {
+            datumUpWasDown = false;
+            datumDownWasDown = false;
+        }
     }
 
     private static void pollSelectionHotkeys(Minecraft client) {

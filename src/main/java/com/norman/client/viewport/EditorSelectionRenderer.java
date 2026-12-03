@@ -2,12 +2,15 @@ package com.norman.client.viewport;
 
 import com.norman.client.tool.BoxSelectTool;
 import com.norman.client.tool.EditorTools;
+import com.norman.client.tool.FoundationTool;
 import com.norman.openworldeditor.engine.core.camera.EditorCamera;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.selection.SelectionGizmoMath;
+import com.norman.openworldeditor.engine.core.world.FoundationFillMode;
 import com.norman.openworldeditor.network.protocol.ClientEditorState;
 import com.norman.openworldeditor.network.protocol.ClientSelectionState;
 import com.norman.openworldeditor.network.protocol.SelectionStatePayload;
+import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gizmos.GizmoStyle;
 import net.minecraft.gizmos.Gizmos;
@@ -45,6 +48,18 @@ public final class EditorSelectionRenderer {
     private static final int HOVER_AIR_STROKE = 0xFFFFFFFF;
     private static final int HOVER_AIR_FILL = 0x2AFFFFFF;
 
+    // Dyson Sphere Program build-mode inspired green datum grid colors.
+    private static final int DSP_GRID_UNIT_COLOR = 0x5522E588;
+    private static final int DSP_GRID_SUB_COLOR = 0x9934F59C;
+    private static final int DSP_GRID_MAJOR_COLOR = 0xEE5CFFAE;
+    private static final int DSP_GRID_BORDER_COLOR = 0x8838F59A;
+    private static final int DSP_FOOTPRINT_STROKE = 0xFF4DFF9B;
+    private static final int DSP_FOOTPRINT_FILL = 0x3822E588;
+    private static final int DSP_HOVER_STROKE = 0xFF7CFFB2;
+    private static final int DSP_HOVER_FILL = 0x5534F59C;
+    private static final int DSP_PILLAR_COLOR = 0xCC2EE8B5;
+    private static final int MAX_PILLAR_PREVIEWS = 128;
+
     private static boolean collectorMissingLogged;
 
     private EditorSelectionRenderer() {
@@ -60,7 +75,12 @@ public final class EditorSelectionRenderer {
         try {
             boolean locked = EditorTools.BOX_SELECT.isSelectionLocked();
             BoxSelectTool boxTool = EditorTools.active() instanceof BoxSelectTool tool ? tool : null;
+            FoundationTool foundationTool = EditorTools.FOUNDATION;
+            boolean foundationActive = EditorTools.active() == foundationTool;
             BlockBox box = resolveDisplayBox(EditorTools.BOX_SELECT);
+            if (foundationTool.isDatumInitialized() && (foundationActive || foundationTool.isGridPinned())) {
+                emitDatumPlaneGrid(box, foundationTool, foundationActive);
+            }
             if (box != null) {
                 emitSelectionBox(box, locked);
                 if (boxTool != null && !locked) {
@@ -178,5 +198,146 @@ public final class EditorSelectionRenderer {
         double dy = p[1] - camera.y();
         double dz = p[2] - camera.z();
         return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    private static void emitDatumPlaneGrid(
+            BlockBox activeBox, FoundationTool foundation, boolean foundationActive) {
+        EditorCamera camera = EditorViewport.camera();
+        double planeY = foundation.datumY() + 1.006;
+        double heightDiff = Math.abs(camera.y() - planeY);
+
+        BlockBox gridBox = foundation.computeVisibleGridBox(Minecraft.getInstance());
+        int minX = gridBox.minX();
+        int maxX = gridBox.maxX() + 1;
+        int minZ = gridBox.minZ();
+        int maxZ = gridBox.maxZ() + 1;
+
+        // Tier 1: 16-block chunk major grid lines across the entire visible grid window.
+        for (int x = minX; x <= maxX; x++) {
+            if (Math.floorMod(x, 16) == 0) {
+                Gizmos.line(new Vec3(x, planeY, minZ), new Vec3(x, planeY, maxZ), DSP_GRID_MAJOR_COLOR, 2.6f);
+            }
+        }
+        for (int z = minZ; z <= maxZ; z++) {
+            if (Math.floorMod(z, 16) == 0) {
+                Gizmos.line(new Vec3(minX, planeY, z), new Vec3(maxX, planeY, z), DSP_GRID_MAJOR_COLOR, 2.6f);
+            }
+        }
+
+        // Tier 2: 4-block sub-grid lines across the visible window (clamped ±96 when very high up).
+        int centerX = (minX + maxX) / 2;
+        int centerZ = (minZ + maxZ) / 2;
+        int subMinX = heightDiff <= 110.0 ? minX : Math.max(minX, centerX - 96);
+        int subMaxX = heightDiff <= 110.0 ? maxX : Math.min(maxX, centerX + 96);
+        int subMinZ = heightDiff <= 110.0 ? minZ : Math.max(minZ, centerZ - 96);
+        int subMaxZ = heightDiff <= 110.0 ? maxZ : Math.min(maxZ, centerZ + 96);
+        for (int x = subMinX; x <= subMaxX; x++) {
+            if (Math.floorMod(x, 4) == 0 && Math.floorMod(x, 16) != 0) {
+                Gizmos.line(new Vec3(x, planeY, subMinZ), new Vec3(x, planeY, subMaxZ), DSP_GRID_SUB_COLOR, 1.6f);
+            }
+        }
+        for (int z = subMinZ; z <= subMaxZ; z++) {
+            if (Math.floorMod(z, 4) == 0 && Math.floorMod(z, 16) != 0) {
+                Gizmos.line(new Vec3(subMinX, planeY, z), new Vec3(subMaxX, planeY, z), DSP_GRID_SUB_COLOR, 1.6f);
+            }
+        }
+
+        // Tier 3: 1-block unit lines around the focus region at low/medium camera altitude.
+        if (heightDiff <= 60.0) {
+            BlockPos focus = foundation.hoveredGridCell();
+            int focusX = focus != null ? focus.getX() : (int) Math.floor(camera.x());
+            int focusZ = focus != null ? focus.getZ() : (int) Math.floor(camera.z());
+            int unitRadius = Math.min(64, Math.max(32, (int) Math.ceil(Math.max(32.0, heightDiff * 1.1))));
+            int uMinX = Math.max(minX, focusX - unitRadius);
+            int uMaxX = Math.min(maxX, focusX + unitRadius);
+            int uMinZ = Math.max(minZ, focusZ - unitRadius);
+            int uMaxZ = Math.min(maxZ, focusZ + unitRadius);
+
+            int unitAlpha;
+            if (heightDiff <= 36.0) {
+                unitAlpha = 0x55;
+            } else {
+                double t = (heightDiff - 36.0) / 24.0;
+                unitAlpha = Math.round((float) (0x55 + t * (0x1C - 0x55)));
+            }
+            int unitColor = (unitAlpha << 24) | (DSP_GRID_UNIT_COLOR & 0x00FFFFFF);
+            for (int x = uMinX; x <= uMaxX; x++) {
+                if (Math.floorMod(x, 4) != 0) {
+                    Gizmos.line(new Vec3(x, planeY, uMinZ), new Vec3(x, planeY, uMaxZ), unitColor, 1.1f);
+                }
+            }
+            for (int z = uMinZ; z <= uMaxZ; z++) {
+                if (Math.floorMod(z, 4) != 0) {
+                    Gizmos.line(new Vec3(uMinX, planeY, z), new Vec3(uMaxX, planeY, z), unitColor, 1.1f);
+                }
+            }
+        }
+
+        // Outer border of the floating grid window.
+        Gizmos.rect(
+                new Vec3(minX, planeY, minZ),
+                new Vec3(maxX, planeY, minZ),
+                new Vec3(maxX, planeY, maxZ),
+                new Vec3(minX, planeY, maxZ),
+                GizmoStyle.stroke(0xAA4DFF9B, 2.0f));
+
+        if (activeBox != null) {
+            double bx0 = activeBox.minX();
+            double bx1 = activeBox.maxX() + 1.0;
+            double bz0 = activeBox.minZ();
+            double bz1 = activeBox.maxZ() + 1.0;
+            Gizmos.rect(
+                    new Vec3(bx0, planeY + 0.004, bz0),
+                    new Vec3(bx1, planeY + 0.004, bz0),
+                    new Vec3(bx1, planeY + 0.004, bz1),
+                    new Vec3(bx0, planeY + 0.004, bz1),
+                    GizmoStyle.strokeAndFill(DSP_FOOTPRINT_STROKE, 2.8f, DSP_FOOTPRINT_FILL));
+
+            if (foundationActive
+                    && foundation.fillMode() == FoundationFillMode.DECK_AND_PILLARS
+                    && foundation.isFillBelow()) {
+                int spacing = foundation.pillarSpacing();
+                double bottomY = planeY - Math.min(foundation.fillBelowDepth(), 12);
+                int count = 0;
+                for (int z = activeBox.minZ(); z <= activeBox.maxZ() && count < MAX_PILLAR_PREVIEWS; z++) {
+                    if (Math.floorMod(z, spacing) != 0) {
+                        continue;
+                    }
+                    for (int x = activeBox.minX(); x <= activeBox.maxX() && count < MAX_PILLAR_PREVIEWS; x++) {
+                        if (Math.floorMod(x, spacing) != 0) {
+                            continue;
+                        }
+                        Gizmos.line(
+                                new Vec3(x + 0.5, bottomY, z + 0.5),
+                                new Vec3(x + 0.5, planeY, z + 0.5),
+                                DSP_PILLAR_COLOR,
+                                2.4f);
+                        count++;
+                    }
+                }
+            }
+        }
+
+        if (foundationActive) {
+            if (foundation.isPickingDatumY()) {
+                BlockPos pickPos = foundation.hoveredPickBlock();
+                if (pickPos != null) {
+                    Gizmos.cuboid(pickPos, 0.01f, GizmoStyle.strokeAndFill(
+                            DSP_GRID_MAJOR_COLOR, 2.6f, 0x4434F59C));
+                }
+            } else {
+                BlockPos cell = foundation.hoveredGridCell();
+                if (cell != null) {
+                    double cx = cell.getX();
+                    double cz = cell.getZ();
+                    Gizmos.rect(
+                            new Vec3(cx, planeY + 0.008, cz),
+                            new Vec3(cx + 1.0, planeY + 0.008, cz),
+                            new Vec3(cx + 1.0, planeY + 0.008, cz + 1.0),
+                            new Vec3(cx, planeY + 0.008, cz + 1.0),
+                            GizmoStyle.strokeAndFill(DSP_HOVER_STROKE, 2.5f, DSP_HOVER_FILL));
+                }
+            }
+        }
     }
 }

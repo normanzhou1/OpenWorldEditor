@@ -70,6 +70,38 @@ public final class ViewportPicking {
         return BlockPos.containing(target);
     }
 
+    /**
+     * Intersects the viewport camera ray with horizontal plane {@code y = planeY} and returns the
+     * voxel column directly beneath the plane (i.e. at {@code floor(planeY - 0.5)}), or {@code null}
+     * if nearly parallel, behind the camera, or beyond {@code maxDistance}.
+     */
+    public static BlockPos pickHorizontalPlane(
+            Minecraft client, double mouseX, double mouseY, double planeY, double maxDistance) {
+        if (!EditorViewport.isActive() || client.level == null) {
+            return null;
+        }
+        EditorViewport.Presentation presentation =
+                EditorViewport.presentation(client.getWindow(), EditorViewport.viewportRect());
+        if (!presentation.rect().contains(mouseX, mouseY)) {
+            return null;
+        }
+        EditorCamera camera = EditorViewport.camera();
+        double[] dir = EditorCameraController.worldDirection(client, camera, mouseX, mouseY);
+        if (dir == null || Math.abs(dir[1]) <= 1e-5) {
+            return null;
+        }
+        double t = (planeY - camera.y()) / dir[1];
+        if (t <= 0.5 || t > maxDistance) {
+            return null;
+        }
+        double hitX = camera.x() + dir[0] * t;
+        double hitZ = camera.z() + dir[2] * t;
+        return new BlockPos(
+                (int) Math.floor(hitX),
+                (int) Math.floor(planeY - 0.5),
+                (int) Math.floor(hitZ));
+    }
+
     private static BlockHitResult raycastBlock(Minecraft client, double mouseX, double mouseY, double maxDistance) {
         if (!EditorViewport.isActive() || client.level == null) {
             return null;

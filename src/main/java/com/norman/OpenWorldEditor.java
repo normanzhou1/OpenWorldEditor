@@ -3,6 +3,7 @@ package com.norman;
 import com.mojang.logging.LogUtils;
 import com.norman.openworldeditor.engine.session.ServerEditorSessions;
 import com.norman.openworldeditor.engine.world.EditTaskScheduler;
+import com.norman.openworldeditor.gametest.WorldEditGameTests;
 import com.norman.openworldeditor.network.NeoForgeNetwork;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -17,6 +18,7 @@ public class OpenWorldEditor {
 
     public OpenWorldEditor(IEventBus modEventBus, ModContainer modContainer) {
         modEventBus.addListener(NeoForgeNetwork::register);
+        WorldEditGameTests.register(modEventBus);
         ServerEditorSessions.register();
         EditTaskScheduler.register();
         modContainer.registerConfig(ModConfig.Type.COMMON, Config.SPEC);

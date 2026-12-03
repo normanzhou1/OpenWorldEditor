@@ -19,6 +19,7 @@ import com.norman.openworldeditor.network.protocol.EnterEditorPayload;
 import com.norman.openworldeditor.network.protocol.ExitEditorPayload;
 import com.norman.openworldeditor.network.protocol.FillSelectionPayload;
 import com.norman.openworldeditor.network.protocol.HistoryReplayPayload;
+import com.norman.openworldeditor.network.protocol.PlanarizePayload;
 import com.norman.openworldeditor.network.protocol.SelectionBoxPayload;
 import com.norman.openworldeditor.network.protocol.SelectionCornerPayload;
 import com.norman.openworldeditor.network.protocol.SelectionStatePayload;
@@ -87,6 +88,8 @@ public final class NeoForgeNetwork {
                 (payload, context) -> context.enqueueWork(() -> handleClearSelection(context)));
         registrar.playToServer(FillSelectionPayload.TYPE, FillSelectionPayload.CODEC,
                 (payload, context) -> context.enqueueWork(() -> handleFillSelection(context, payload)));
+        registrar.playToServer(PlanarizePayload.TYPE, PlanarizePayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> handlePlanarize(context, payload)));
         registrar.playToServer(HistoryReplayPayload.TYPE, HistoryReplayPayload.CODEC,
                 (payload, context) -> context.enqueueWork(() -> handleHistoryReplay(context, payload)));
 
@@ -297,6 +300,53 @@ public final class NeoForgeNetwork {
         ServerLevel level = player.level();
 
         EditTaskScheduler.enqueueFill(execCtx, level, box, targetState, summary,
+                (success, txId, affected, approxBytes, message) ->
+                        PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                                txId, success, false, affected, approxBytes, message)));
+    }
+
+    private static void handlePlanarize(IPayloadContext context, PlanarizePayload payload) {
+        if (!(context.player() instanceof ServerPlayer player)) {
+            return;
+        }
+        MinecraftServer server = player.level().getServer();
+        if (server == null) {
+            return;
+        }
+        EditorSession session = requireActiveSession(player, server);
+        if (session == null) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, "No active editor session"));
+            return;
+        }
+        if (!ServerEditorSessions.mayEdit(player)) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, "Missing moderator permission"));
+            return;
+        }
+        BlockBox region = payload.region();
+        Optional<String> refusal = SelectionLimits.DEFAULT.validate(region);
+        if (refusal.isPresent()) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, refusal.get()));
+            return;
+        }
+        Optional<BlockState> resolved = BlockStateCodecHelper.fromBlockStateId(payload.foundationState());
+        if (resolved.isEmpty()) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, "Unknown block id: " + payload.foundationState().id()));
+            return;
+        }
+
+        ServerEditorSessions.touch(player.getUUID(), server.getTickCount());
+        BlockState foundationState = resolved.get();
+        String summary = String.format("地基平整 Y=%d (%d×%d)",
+                payload.datumY(), region.sizeX(), region.sizeZ());
+        ExecutionContext execCtx = ExecutionContext.creative(player.getUUID());
+        ServerLevel level = player.level();
+
+        EditTaskScheduler.enqueuePlanarize(
+                execCtx, level, region, foundationState, payload.options(), summary,
                 (success, txId, affected, approxBytes, message) ->
                         PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
                                 txId, success, false, affected, approxBytes, message)));

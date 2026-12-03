@@ -4,6 +4,7 @@ import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.ldlib.EditorSession;
 import com.norman.openworldeditor.engine.core.blueprint.BlockStateId;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
+import com.norman.openworldeditor.engine.core.world.PlanarizeOptions;
 import com.norman.openworldeditor.network.NeoForgeNetwork;
 import com.norman.openworldeditor.network.protocol.ClearSelectionPayload;
 import com.norman.openworldeditor.network.protocol.EditorProtocol;
@@ -11,6 +12,7 @@ import com.norman.openworldeditor.network.protocol.EnterEditorPayload;
 import com.norman.openworldeditor.network.protocol.ExitEditorPayload;
 import com.norman.openworldeditor.network.protocol.FillSelectionPayload;
 import com.norman.openworldeditor.network.protocol.HistoryReplayPayload;
+import com.norman.openworldeditor.network.protocol.PlanarizePayload;
 import com.norman.openworldeditor.network.protocol.SelectionBoxPayload;
 import com.norman.openworldeditor.network.protocol.SelectionCornerPayload;
 import net.minecraft.client.Minecraft;
@@ -83,6 +85,24 @@ public final class EditorClientNetwork {
             return;
         }
         ClientPacketDistributor.sendToServer(new FillSelectionPayload(stateId));
+    }
+
+    /** Requests a 2PC datum-plane foundation planarize transaction on the server. */
+    public static void sendPlanarize(BlockBox region, BlockStateId foundationState, PlanarizeOptions options) {
+        if (Minecraft.getInstance().getConnection() == null) {
+            return;
+        }
+        ClientPacketDistributor.sendToServer(new PlanarizePayload(
+                region.minX(), region.minY(), region.minZ(),
+                region.maxX(), region.maxY(), region.maxZ(),
+                foundationState,
+                options.datumY(),
+                options.fillMode(),
+                options.pillarSpacing(),
+                options.clearAbove(),
+                options.fillBelow(),
+                options.protectStructures(),
+                options.stopAtSolidGround()));
     }
 
     /** Requests replay of committed block transactions on the server (undo or redo). */

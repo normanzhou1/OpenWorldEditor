@@ -92,6 +92,10 @@ public class StatusBarView extends View {
             if (EditorTools.active() == EditorTools.BOX_SELECT && EditorTools.BOX_SELECT.isAirTargetMode()) {
                 long dist = Math.round(EditorTools.BOX_SELECT.airTargetDistance());
                 text = text.copy().append(Component.literal("    ·    浮空选点: " + dist + " 格"));
+            } else if (EditorTools.active() == EditorTools.FOUNDATION) {
+                String prefix = EditorTools.FOUNDATION.isPickingDatumY() ? "吸取高度中 · " : "";
+                text = text.copy().append(Component.literal(
+                        "    ·    " + prefix + "基准平面 Y=" + EditorTools.FOUNDATION.datumY()));
             }
             if (EditorTools.BOX_SELECT.isSelectionLocked()) {
                 text = text.copy().append(Component.literal("    ·    选区已固定 (Enter解锁 / Del取消)"));
