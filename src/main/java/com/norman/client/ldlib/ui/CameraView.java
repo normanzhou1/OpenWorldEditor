@@ -7,8 +7,12 @@ import com.lowdragmc.lowdraglib2.gui.ui.data.TextWrap;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Button;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Label;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
+import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
+import com.norman.openworldeditor.engine.core.selection.BlockBox;
+import com.norman.openworldeditor.network.protocol.ClientSelectionState;
+import com.norman.openworldeditor.network.protocol.SelectionStatePayload;
 import dev.vfyjxf.taffy.style.AlignItems;
 import dev.vfyjxf.taffy.style.FlexDirection;
 import net.minecraft.client.Minecraft;
@@ -23,6 +27,9 @@ import net.minecraft.network.chat.Component;
  */
 public class CameraView extends View {
 
+    private static final int ERROR_COLOR = 0xFFFF6E6E;
+    private static final int LOCKED_COLOR = 0xFFFFD54F;
+
     private final Label modeLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 9.0f);
     private final Label posX = valueLabel();
     private final Label posZ = valueLabel();
@@ -30,11 +37,20 @@ public class CameraView extends View {
     private final Label speedValue = valueLabel();
     private final Label yawValue = valueLabel();
     private final Label pitchValue = valueLabel();
+    private final Label selectionSummary = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 8.0f);
+    private final Label selectionCoords = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.0f);
+    private final Label selectionHint = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 8.0f);
+    private final UIElement selectionActions = new UIElement();
+    private final Button lockSelectionButton = new Button();
+    private final Button clearSelectionButton = new Button();
     private final Label timeValue = valueLabel();
     private final Label weatherValue = valueLabel();
     private final ViewCubeElement cube = new ViewCubeElement();
 
     private EditorCameraController.ViewMode shownMode;
+    private SelectionStatePayload shownSelection;
+    private BlockBox shownDragBox;
+    private boolean shownLocked;
     private int ticks;
 
     public CameraView() {
@@ -53,14 +69,16 @@ public class CameraView extends View {
 
         root.addChildren(new PanelSection(Component.literal("视角"), viewContent()));
         root.addChildren(new PanelSection(Component.literal("相机"), cameraContent()));
-        root.addChildren(new PanelSection(Component.literal("选择"), singleLine("未选择任何方块")));
+        root.addChildren(new PanelSection(Component.literal("选择"), selectionContent()));
         root.addChildren(new PanelSection(Component.literal("历史记录"), singleLine("0 条记录")));
         root.addChildren(new PanelSection(Component.literal("世界选项"), worldContent()));
 
         syncMode();
+        syncSelection(true);
         updateLiveInfo();
         addEventListener(UIEvents.TICK, event -> {
             syncMode();
+            syncSelection(false);
             if (++ticks % 5 == 0) {
                 updateLiveInfo();
             }
@@ -98,6 +116,114 @@ public class CameraView extends View {
 
         content.addChildren(wrappedHint("点击面切换视角"));
         return content;
+    }
+
+    private UIElement selectionContent() {
+        var content = column();
+        selectionSummary.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
+        selectionSummary.layout(layout -> layout.widthPercent(100));
+        selectionCoords.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
+        selectionCoords.layout(layout -> layout.widthPercent(100));
+        selectionHint.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
+        selectionHint.layout(layout -> layout.widthPercent(100));
+
+        selectionActions.layout(layout -> layout
+                .widthPercent(100)
+                .flexDirection(FlexDirection.ROW)
+                .gapAll(2));
+        configureSelectionActionButton(lockSelectionButton, "固定 (Enter)",
+                () -> {
+                    EditorTools.BOX_SELECT.toggleSelectionLock();
+                    syncSelection(true);
+                });
+        configureSelectionActionButton(clearSelectionButton, "取消 (Del)",
+                () -> {
+                    EditorTools.BOX_SELECT.clearSelection();
+                    syncSelection(true);
+                });
+        selectionActions.addChildren(lockSelectionButton, clearSelectionButton);
+
+        content.addChildren(selectionSummary, selectionCoords, selectionHint, selectionActions);
+        return content;
+    }
+
+    private static void configureSelectionActionButton(Button button, String text, Runnable action) {
+        button.setText(Component.literal(text));
+        button.setFocusable(false);
+        button.layout(layout -> layout.widthPercent(49).height(13));
+        button.textStyle(style -> style.textColor(AxiomTheme.TEXT).fontSize(7.0f));
+        button.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(AxiomTheme.CELL))
+                .hoverTexture(AxiomTheme.fill(AxiomTheme.HEADER))
+                .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
+        button.setOnClick(event -> action.run());
+    }
+
+    private void syncSelection(boolean force) {
+        boolean locked = EditorTools.BOX_SELECT.isSelectionLocked();
+        if (EditorTools.BOX_SELECT.hasPendingLocalBox()) {
+            BlockBox dragBox = EditorTools.BOX_SELECT.liveDisplayBox();
+            if (dragBox != null && (force || !dragBox.equals(shownDragBox) || locked != shownLocked)) {
+                shownDragBox = dragBox;
+                shownSelection = null;
+                shownLocked = locked;
+                showBoxReadout(dragBox, false, locked);
+            }
+            return;
+        }
+        SelectionStatePayload current = ClientSelectionState.current();
+        if (!force && current == shownSelection && shownDragBox == null && locked == shownLocked) {
+            return;
+        }
+        shownDragBox = null;
+        shownSelection = current;
+        shownLocked = locked;
+        if (current.present()) {
+            BlockBox box = new BlockBox(
+                    current.minX(), current.minY(), current.minZ(),
+                    current.maxX(), current.maxY(), current.maxZ());
+            showBoxReadout(box, current.volume() == 1L, locked);
+            return;
+        }
+        selectionActions.setDisplay(false);
+        if (!current.note().isEmpty()) {
+            selectionSummary.setText(Component.literal("选区被拒绝"));
+            selectionSummary.textStyle(style -> style.textColor(ERROR_COLOR));
+            selectionCoords.setDisplay(false);
+            selectionHint.setDisplay(true);
+            selectionHint.textStyle(style -> style.textColor(ERROR_COLOR));
+            selectionHint.setText(Component.literal(current.note()));
+            return;
+        }
+        selectionSummary.setText(Component.literal("未选择任何方块"));
+        selectionSummary.textStyle(style -> style.textColor(AxiomTheme.TEXT_MUTED));
+        selectionCoords.setDisplay(false);
+        selectionHint.setDisplay(false);
+    }
+
+    private void showBoxReadout(BlockBox box, boolean singleCornerPending, boolean locked) {
+        selectionSummary.setText(Component.literal(String.format(
+                "%d × %d × %d (%d 格)",
+                box.sizeX(), box.sizeY(), box.sizeZ(), box.volume())));
+        selectionSummary.textStyle(style -> style.textColor(locked ? LOCKED_COLOR : AxiomTheme.TEXT));
+        selectionCoords.setDisplay(true);
+        selectionCoords.setText(Component.literal(String.format(
+                "(%d, %d, %d) → (%d, %d, %d)",
+                box.minX(), box.minY(), box.minZ(),
+                box.maxX(), box.maxY(), box.maxZ())));
+        selectionActions.setDisplay(true);
+        lockSelectionButton.setText(Component.literal(locked ? "解锁 (Enter)" : "固定 (Enter)"));
+        if (locked) {
+            selectionHint.setDisplay(true);
+            selectionHint.textStyle(style -> style.textColor(LOCKED_COLOR));
+            selectionHint.setText(Component.literal("已固定（Enter 解锁 / Del 取消）"));
+        } else if (singleCornerPending) {
+            selectionHint.setDisplay(true);
+            selectionHint.textStyle(style -> style.textColor(AxiomTheme.TEXT_MUTED));
+            selectionHint.setText(Component.literal("已定首角，再点击对角完成选区"));
+        } else {
+            selectionHint.setDisplay(false);
+        }
     }
 
     private UIElement cameraContent() {

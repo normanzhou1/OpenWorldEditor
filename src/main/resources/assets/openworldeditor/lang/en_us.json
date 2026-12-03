@@ -23,5 +23,10 @@
   "view.openworldeditor.camera.hint.orbit": "Right-drag: rotate · Wheel: zoom",
   "view.openworldeditor.camera.hint.move": "WASD: pan · Space/Shift: up/down",
 
-  "tool.openworldeditor.camera_move": "Camera move — right-drag orbit, wheel dolly, WASD/Space/Shift translate"
+  "tool.openworldeditor.camera_move": "Camera move — right-drag orbit, wheel dolly, WASD/Space/Shift translate",
+  "tool.openworldeditor.camera_move.name": "Camera Move (1)",
+  "tool.openworldeditor.box_select.name": "Box Select (2)",
+  "status.openworldeditor.tool.camera_move": "Left - Pan    ·    Middle - Look    ·    Right - Orbit    ·    Wheel - Zoom    ·    WASD/Space/Shift - Move",
+  "status.openworldeditor.tool.box_select": "Left - Corner/Drag Arrows    ·    Enter - Pin    ·    Del - Clear    ·    Ctrl+Wheel - Air Target",
+  "message.openworldeditor.enter_refused": "Editor access refused: requires moderator permission or session limit reached"
 }

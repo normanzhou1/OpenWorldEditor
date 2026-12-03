@@ -6,7 +6,9 @@ import com.lowdragmc.lowdraglib2.gui.ui.data.Horizontal;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Label;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Slider;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
+import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
+import com.norman.client.viewport.EditorViewport;
 import dev.vfyjxf.taffy.style.AlignContent;
 import dev.vfyjxf.taffy.style.AlignItems;
 import dev.vfyjxf.taffy.style.FlexDirection;
@@ -75,16 +77,19 @@ public class StatusBarView extends View {
         root.addChildren(left, controls);
 
         refresh();
-        addEventListener(UIEvents.TICK, event -> {
-            if (++ticks % 10 == 0) {
-                refresh();
-            }
-        });
+        addEventListener(UIEvents.TICK, event -> refresh());
     }
 
     private void refresh() {
-        left.setText(Component.literal(
-                "左键 - 拖动画布    ·    中键 - 视角    ·    右键 - 旋转    ·    滚轮 - 缩放    ·    WASD/空格/Shift - 移动"));
+        var text = Component.translatable(EditorTools.active().statusHintKey());
+        if (EditorTools.active() == EditorTools.BOX_SELECT && EditorTools.BOX_SELECT.isAirTargetMode()) {
+            long dist = Math.round(EditorTools.BOX_SELECT.airTargetDistance());
+            text = text.copy().append(Component.literal("    ·    浮空选点: " + dist + " 格"));
+        }
+        if (EditorTools.BOX_SELECT.isSelectionLocked()) {
+            text = text.copy().append(Component.literal("    ·    选区已固定 (Enter解锁 / Del取消)"));
+        }
+        left.setText(text.copy().append(Component.literal("    ·    " + EditorViewport.frameMode().label())));
         double speed = EditorCameraController.speed();
         speedValue.setText(Component.literal(String.format("%.2f", speed)));
         if (!speedSlider.isDragging() && Math.abs(speedSlider.getValue() - speed) > 0.001) {

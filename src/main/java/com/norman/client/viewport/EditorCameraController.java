@@ -1,8 +1,11 @@
 package com.norman.client.viewport;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import com.norman.client.tool.EditorTools;
 import com.norman.openworldeditor.engine.core.camera.EditorCamera;
 import com.norman.openworldeditor.engine.core.camera.MovementInput;
+import com.norman.openworldeditor.network.protocol.ClientSelectionState;
+import com.norman.openworldeditor.network.protocol.SelectionStatePayload;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
@@ -34,21 +37,18 @@ import org.lwjgl.glfw.GLFW;
  */
 public final class EditorCameraController {
 
-    /** Pivot distance when the view centre hits nothing: orbit around a far point instead of slicing. */
-    private static final double ORBIT_FALLBACK_DISTANCE = 32.0;
-    /** Pivot distance limits, so a wall right in front of the camera does not make orbiting spin. */
+    /** Pivot distance when the view centre hits nothing: orbit around a sensible nearby point. */
+    private static final double ORBIT_FALLBACK_DISTANCE = 24.0;
+    /** Pivot distance limits, keeping orbit responsive without swinging wildly across chunks. */
     private static final double ORBIT_MIN_DISTANCE = 4.0;
-    private static final double ORBIT_MAX_DISTANCE = 192.0;
+    private static final double ORBIT_MAX_DISTANCE = 64.0;
+    /** Degrees of CAD right-drag orbit turn per GUI pixel. */
+    private static final double ORBIT_TURN_SENSITIVITY = 0.28;
     /**
-     * Multiplier on the trackball angle. The user asked for slower twice (1.0 → 0.4 → 0.2); this is
-     * the third reduction, so orbit inputs are deliberately gentle.
+     * Degrees of middle-drag look per GUI pixel, matching vanilla mouse look: dragging right turns
+     * the view right (yaw increases), dragging down looks down (pitch increases).
      */
-    private static final double ORBIT_SENSITIVITY = 0.12;
-    /**
-     * Degrees of middle-drag look per GUI pixel, matching the feel of vanilla mouse look: dragging
-     * right turns the view right (yaw increases), dragging down looks down (pitch increases).
-     */
-    private static final double LOOK_SENSITIVITY = 0.15;
+    private static final double LOOK_SENSITIVITY = 0.28;
     /**
      * Distance the camera is placed at when switching to a locked view (top / left / right).
      *
@@ -100,8 +100,8 @@ public final class EditorCameraController {
     private static double pivotY;
     private static double pivotZ;
     private static double orbitDistance;
-    /** Unit world direction grabbed at drag start; it is kept under the cursor for the whole drag. */
-    private static double[] grabDirection;
+    private static double orbitLastX;
+    private static double orbitLastY;
 
     /** Left-drag photo-viewer pan: the world point grabbed at press stays under the cursor. */
     private static boolean panning;
@@ -203,9 +203,42 @@ public final class EditorCameraController {
         return viewMode;
     }
 
-    /** Whether right-drag orbit is allowed. A locked view (top / left / right) refuses it. */
+    /** Whether right-drag orbit is allowed (locked views auto-unlock on drag). */
     public static boolean canOrbit() {
-        return viewMode == ViewMode.PERSPECTIVE;
+        return true;
+    }
+
+    /**
+     * Called once per rendered frame from {@link ViewportRenderer} before camera extraction.
+     *
+     * <p>Drives active mouse drags directly from physical GLFW button state and scaled cursor
+     * coordinates so drags stay smooth outside panel borders and never stall if a screen swallows
+     * {@code mouseReleased} for right/middle mouse buttons.
+     */
+    public static void updatePointerDrags(Minecraft client) {
+        if (!EditorViewport.isActive() || client.player == null) {
+            return;
+        }
+        if (looking && !isButtonDown(client, GLFW.GLFW_MOUSE_BUTTON_MIDDLE)) {
+            endLook();
+        }
+        if (orbiting && !isButtonDown(client, GLFW.GLFW_MOUSE_BUTTON_RIGHT)) {
+            endOrbit();
+        }
+        if (panning && !isButtonDown(client, GLFW.GLFW_MOUSE_BUTTON_LEFT)) {
+            endPan();
+        }
+        var window = client.getWindow();
+        double mx = client.mouseHandler.getScaledXPos(window);
+        double my = client.mouseHandler.getScaledYPos(window);
+        if (looking) {
+            look(mx, my);
+        } else if (orbiting) {
+            orbit(mx, my);
+        } else if (panning) {
+            pan(client, mx, my);
+        }
+        EditorTools.active().onFrameUpdate(client, mx, my, isButtonDown(client, GLFW.GLFW_MOUSE_BUTTON_LEFT));
     }
 
     /**
@@ -260,68 +293,87 @@ public final class EditorCameraController {
     }
 
     /**
-     * Starts a trackball drag at a GUI mouse position: the world direction under the cursor is
-     * grabbed and the camera starts orbiting around the geometry on the view axis.
+     * Starts a CAD turntable orbit drag: orbits around the active selection box when visible in
+     * front of the camera, or otherwise around the center geometry hit (clamped to a sane radius).
+     * Automatically unlocks TOP/LEFT/RIGHT locked view back to {@link ViewMode#PERSPECTIVE}.
      */
     public static void beginOrbit(Minecraft client, double mouseX, double mouseY) {
-        if (!EditorViewport.isActive() || !canOrbit()) {
+        if (!EditorViewport.isActive()) {
             return;
+        }
+        if (viewMode != ViewMode.PERSPECTIVE) {
+            viewMode = ViewMode.PERSPECTIVE;
+            ViewportLog.event("view mode unlocked to PERSPECTIVE by right-drag orbit");
         }
         endPan();
         endLook();
         EditorCamera camera = EditorViewport.camera();
-        double[] grab = worldDirection(client, camera, mouseX, mouseY);
-        if (grab == null) {
-            return;
+        if (!selectSelectionPivot(camera)) {
+            orbitDistance = Math.max(ORBIT_MIN_DISTANCE,
+                    Math.min(ORBIT_MAX_DISTANCE, pivotDistance(client, camera)));
+            double[] view = camera.viewVector();
+            pivotX = camera.x() + view[0] * orbitDistance;
+            pivotY = camera.y() + view[1] * orbitDistance;
+            pivotZ = camera.z() + view[2] * orbitDistance;
         }
-        orbitDistance = pivotDistance(client, camera);
-        double[] view = camera.viewVector();
-        pivotX = camera.x() + view[0] * orbitDistance;
-        pivotY = camera.y() + view[1] * orbitDistance;
-        pivotZ = camera.z() + view[2] * orbitDistance;
-        grabDirection = grab;
+        orbitLastX = mouseX;
+        orbitLastY = mouseY;
         orbiting = true;
+        ViewportLog.event("orbit begin: pivot {}, distance {} blocks",
+                ViewportLog.pos(pivotX, pivotY, pivotZ),
+                String.format("%.1f", orbitDistance));
     }
 
-    /** One trackball step towards the current cursor position (called while the right button drags). */
-    public static void orbit(Minecraft client, double mouseX, double mouseY) {
+    private static boolean selectSelectionPivot(EditorCamera camera) {
+        SelectionStatePayload sel = ClientSelectionState.current();
+        if (!sel.present()) {
+            return false;
+        }
+        double cx = (sel.minX() + sel.maxX() + 1.0) * 0.5;
+        double cy = (sel.minY() + sel.maxY() + 1.0) * 0.5;
+        double cz = (sel.minZ() + sel.maxZ() + 1.0) * 0.5;
+        double vx = cx - camera.x();
+        double vy = cy - camera.y();
+        double vz = cz - camera.z();
+        double dist = Math.sqrt(vx * vx + vy * vy + vz * vz);
+        if (dist < 2.0 || dist > 96.0) {
+            return false;
+        }
+        double[] view = camera.viewVector();
+        double dot = (vx * view[0] + vy * view[1] + vz * view[2]) / dist;
+        if (dot <= 0.25) {
+            return false;
+        }
+        pivotX = cx;
+        pivotY = cy;
+        pivotZ = cz;
+        orbitDistance = dist;
+        return true;
+    }
+
+    /** One CAD turntable orbit step towards the current cursor position (right button held). */
+    public static void orbit(double mouseX, double mouseY) {
         if (!orbiting) {
             return;
         }
+        double dx = mouseX - orbitLastX;
+        double dy = mouseY - orbitLastY;
+        orbitLastX = mouseX;
+        orbitLastY = mouseY;
+        if (dx == 0.0 && dy == 0.0) {
+            return;
+        }
         EditorCamera camera = EditorViewport.camera();
-        double[] target = worldDirection(client, camera, mouseX, mouseY);
-        if (target == null) {
-            return;
-        }
-        // Rotation that brings the grabbed world direction back under the cursor...
-        double[] rotation = rotationBetween(target, grabDirection);
-        if (rotation == null) {
-            return;
-        }
-        rotation[3] *= ORBIT_SENSITIVITY;
-        // ...applied to the camera's offset from the pivot orbits the camera by the same angle, so
-        // the grabbed geometry follows the pointer instead of sliding under it.
-        double ox = camera.x() - pivotX;
-        double oy = camera.y() - pivotY;
-        double oz = camera.z() - pivotZ;
-        double[] rotated = rotate(ox, oy, oz, rotation);
-        double length = Math.max(1.0e-4, orbitDistance);
-        double[] view = {-rotated[0] / length, -rotated[1] / length, -rotated[2] / length};
-        camera.setRotation(
-                (float) Math.toDegrees(Math.atan2(-view[0], view[2])),
-                (float) Math.toDegrees(Math.asin(-view[1])));
-        // Pitch clamps at the poles, so take the position from the clamped view: the camera then
-        // still looks at the pivot instead of drifting off it.
-        double[] clamped = camera.viewVector();
+        camera.look(dx * ORBIT_TURN_SENSITIVITY, dy * ORBIT_TURN_SENSITIVITY);
+        double[] view = camera.viewVector();
         camera.setPosition(
-                pivotX - clamped[0] * length,
-                pivotY - clamped[1] * length,
-                pivotZ - clamped[2] * length);
+                pivotX - view[0] * orbitDistance,
+                pivotY - view[1] * orbitDistance,
+                pivotZ - view[2] * orbitDistance);
     }
 
     public static void endOrbit() {
         orbiting = false;
-        grabDirection = null;
     }
 
     /**
@@ -375,11 +427,15 @@ public final class EditorCameraController {
     }
 
     /**
-     * Starts a middle-drag look. Only free perspective accepts it; a locked view stays locked.
+     * Starts a middle-drag look, unlocking TOP/LEFT/RIGHT locked view back to free perspective.
      */
     public static void beginLook(Minecraft client, double mouseX, double mouseY) {
-        if (!EditorViewport.isActive() || viewMode != ViewMode.PERSPECTIVE) {
+        if (!EditorViewport.isActive()) {
             return;
+        }
+        if (viewMode != ViewMode.PERSPECTIVE) {
+            viewMode = ViewMode.PERSPECTIVE;
+            ViewportLog.event("view mode unlocked to PERSPECTIVE by middle-drag look");
         }
         endOrbit();
         endPan();
@@ -442,7 +498,7 @@ public final class EditorCameraController {
      * The world-space unit direction of the viewport ray under a GUI mouse position, or {@code null}
      * when the editor is not showing. This is the only place mouse positions become view directions.
      */
-    private static double[] worldDirection(Minecraft client, EditorCamera camera, double mouseX, double mouseY) {
+    public static double[] worldDirection(Minecraft client, EditorCamera camera, double mouseX, double mouseY) {
         if (!EditorViewport.isActive()) {
             return null;
         }
@@ -487,51 +543,6 @@ public final class EditorCameraController {
         }
         return Math.max(ORBIT_MIN_DISTANCE,
                 Math.min(ORBIT_MAX_DISTANCE, from.distanceTo(hit.getLocation())));
-    }
-
-    /** Axis-angle rotation taking one unit direction to another; {@code null} when they agree. */
-    private static double[] rotationBetween(double[] from, double[] to) {
-        double dot = Math.max(-1.0, Math.min(1.0,
-                from[0] * to[0] + from[1] * to[1] + from[2] * to[2]));
-        double axisX = from[1] * to[2] - from[2] * to[1];
-        double axisY = from[2] * to[0] - from[0] * to[2];
-        double axisZ = from[0] * to[1] - from[1] * to[0];
-        double axisLength = Math.sqrt(axisX * axisX + axisY * axisY + axisZ * axisZ);
-        double angle = Math.acos(dot);
-        if (axisLength < 1.0e-6) {
-            if (angle < 1.0e-4) {
-                return null;
-            }
-            // Opposite directions: any perpendicular axis will do.
-            axisX = Math.abs(from[1]) < 0.9 ? -from[2] : 0.0;
-            axisY = Math.abs(from[1]) < 0.9 ? 0.0 : from[2];
-            axisZ = Math.abs(from[1]) < 0.9 ? from[0] : -from[1];
-            axisLength = Math.sqrt(axisX * axisX + axisY * axisY + axisZ * axisZ);
-            if (axisLength < 1.0e-6) {
-                return null;
-            }
-        }
-        return new double[]{axisX / axisLength, axisY / axisLength, axisZ / axisLength, angle};
-    }
-
-    /** Rodrigues rotation of a vector by the axis-angle returned by {@link #rotationBetween}. */
-    private static double[] rotate(double x, double y, double z, double[] rotation) {
-        double axisX = rotation[0];
-        double axisY = rotation[1];
-        double axisZ = rotation[2];
-        double angle = rotation[3];
-        double cos = Math.cos(angle);
-        double sin = Math.sin(angle);
-        double dot = axisX * x + axisY * y + axisZ * z;
-        double crossX = axisY * z - axisZ * y;
-        double crossY = axisZ * x - axisX * z;
-        double crossZ = axisX * y - axisY * x;
-        double oneMinusCos = 1.0 - cos;
-        return new double[]{
-                x * cos + crossX * sin + axisX * dot * oneMinusCos,
-                y * cos + crossY * sin + axisY * dot * oneMinusCos,
-                z * cos + crossZ * sin + axisZ * dot * oneMinusCos
-        };
     }
 
     /**

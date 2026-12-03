@@ -10,6 +10,7 @@ import com.norman.client.ldlib.ui.CameraView;
 import com.norman.client.ldlib.ui.SimpleMenuTab;
 import com.norman.client.ldlib.ui.StatusBarView;
 import com.norman.client.ldlib.ui.ToolBarView;
+import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
@@ -123,6 +124,10 @@ public class ViewportEditor extends Editor {
         addMenu(Component.literal("编辑"), menu -> {
             menu.disabledLeaf(Component.literal("撤销"));
             menu.disabledLeaf(Component.literal("重做"));
+            menu.leaf(Component.literal("固定 / 解锁选区 (Enter)"),
+                    EditorTools.BOX_SELECT::toggleSelectionLock);
+            menu.leaf(Component.literal("取消选区 (Del)"),
+                    EditorTools.BOX_SELECT::clearSelection);
         });
         addMenu(Component.literal("视图"), menu -> {
             menu.leaf(Component.literal("透视视角"),
@@ -135,8 +140,8 @@ public class ViewportEditor extends Editor {
                     () -> EditorCameraController.setViewMode(EditorCameraController.ViewMode.RIGHT));
         });
         addMenu(Component.literal("工具"), menu -> {
-            menu.disabledLeaf(Component.literal("相机移动（当前）"));
-            menu.disabledLeaf(Component.literal("选择工具（后续）"));
+            menu.leaf(Component.literal("相机移动 (1)"), () -> EditorTools.select(EditorTools.CAMERA_MOVE));
+            menu.leaf(Component.literal("盒选工具 (2)"), () -> EditorTools.select(EditorTools.BOX_SELECT));
         });
         addMenu(Component.literal("帮助"), menu ->
                 menu.disabledLeaf(Component.literal("OpenWorldEditor 26.2 · LDLib2")));

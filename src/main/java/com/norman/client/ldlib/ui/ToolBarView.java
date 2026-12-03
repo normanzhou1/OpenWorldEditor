@@ -2,27 +2,36 @@ package com.norman.client.ldlib.ui;
 
 import com.lowdragmc.lowdraglib2.editor.ui.View;
 import com.lowdragmc.lowdraglib2.gui.texture.Icons;
+import com.lowdragmc.lowdraglib2.gui.texture.SpriteTexture;
 import com.lowdragmc.lowdraglib2.gui.ui.UIElement;
-import com.lowdragmc.lowdraglib2.gui.ui.data.Horizontal;
 import com.lowdragmc.lowdraglib2.gui.ui.data.TextWrap;
-import com.lowdragmc.lowdraglib2.gui.ui.data.Vertical;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Button;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Label;
+import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
+import com.lowdragmc.lowdraglib2.gui.ui.styletemplate.Sprites;
+import com.norman.client.tool.EditorTool;
+import com.norman.client.tool.EditorTools;
 import dev.vfyjxf.taffy.style.AlignItems;
 import dev.vfyjxf.taffy.style.FlexDirection;
 import net.minecraft.network.chat.Component;
 
 /**
- * Axiom-style left tool pane: a "tool panel" section holding the tool grid, and a "tool options"
- * section below it describing the tool currently in hand.
- *
- * <p>The grid is laid out like Axiom's: small square beveled buttons on a dark background. Only the
- * camera-move tool exists yet; the remaining cells are empty slots, so the pane reads as a tool grid
- * without pretending unimplemented tools are clickable.
+ * Axiom-style left tool pane: a 4x4 tool grid on top and a live tool-options section below.
  */
 public class ToolBarView extends View {
 
     private static final int CELL_SIZE = 24;
+
+    private final Button cameraButton = toolButton(Icons.MOVE, "相机移动 (1)", EditorTools.CAMERA_MOVE);
+    private final Button boxSelectButton = toolButton(Icons.GRID, "盒选工具 (2)", EditorTools.BOX_SELECT);
+    private final Label airModeLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 8.0f);
+    private final Button airModeButton = new Button();
+    private final UIElement cameraOptions = buildCameraOptions();
+    private final UIElement boxSelectOptions = buildBoxSelectOptions();
+
+    private EditorTool shownTool;
+    private boolean shownAirMode;
+    private long shownAirDistance = -1L;
 
     public ToolBarView() {
         super("view.openworldeditor.tools");
@@ -39,10 +48,13 @@ public class ToolBarView extends View {
         addChildren(root);
 
         root.addChildren(new PanelSection(Component.literal("工具面板"), toolGrid()));
-        root.addChildren(new PanelSection(Component.literal("工具选项"), toolOptions()));
+        root.addChildren(new PanelSection(Component.literal("工具选项"), toolOptionsContainer()));
+
+        syncActiveTool(true);
+        addEventListener(UIEvents.TICK, event -> syncActiveTool(false));
     }
 
-    private static UIElement toolGrid() {
+    private UIElement toolGrid() {
         var grid = new UIElement();
         grid.layout(layout -> layout
                 .widthPercent(100)
@@ -58,25 +70,30 @@ public class ToolBarView extends View {
                     .alignItems(AlignItems.CENTER)
                     .gapAll(2));
             for (int column = 0; column < 4; column++) {
-                rowElement.addChildren(row == 0 && column == 0 ? cameraTool() : emptyCell());
+                if (row == 0 && column == 0) {
+                    rowElement.addChildren(cameraButton);
+                } else if (row == 0 && column == 1) {
+                    rowElement.addChildren(boxSelectButton);
+                } else {
+                    rowElement.addChildren(emptyCell());
+                }
             }
             grid.addChildren(rowElement);
         }
         return grid;
     }
 
-    private static Button cameraTool() {
-        var tool = new Button();
-        tool.noText();
-        tool.addPreIcon(Icons.MOVE);
-        tool.layout(layout -> layout.width(CELL_SIZE).height(CELL_SIZE).paddingAll(2));
-        // Selected state uses the lighter bevel; the grid itself stays flat so the icon is the focus.
-        tool.buttonStyle(style -> style
-                .baseTexture(com.lowdragmc.lowdraglib2.gui.ui.styletemplate.Sprites.RECT_LIGHT)
-                .hoverTexture(com.lowdragmc.lowdraglib2.gui.ui.styletemplate.Sprites.RECT)
-                .pressedTexture(com.lowdragmc.lowdraglib2.gui.ui.styletemplate.Sprites.RECT_DARK));
-        tool.style(style -> style.tooltips(Component.literal("相机移动（当前工具）")));
-        return tool;
+    private Button toolButton(SpriteTexture icon, String tooltip, EditorTool tool) {
+        var button = new Button();
+        button.noText();
+        button.addPreIcon(icon);
+        button.layout(layout -> layout.width(CELL_SIZE).height(CELL_SIZE).paddingAll(2));
+        button.style(style -> style.tooltips(Component.literal(tooltip)));
+        button.setOnClick(event -> {
+            EditorTools.select(tool);
+            syncActiveTool(true);
+        });
+        return button;
     }
 
     private static UIElement emptyCell() {
@@ -86,14 +103,18 @@ public class ToolBarView extends View {
         return cell;
     }
 
-    private static UIElement toolOptions() {
-        var content = new UIElement();
-        content.layout(layout -> layout
+    private UIElement toolOptionsContainer() {
+        var container = new UIElement();
+        container.layout(layout -> layout
                 .widthPercent(100)
-                .flexDirection(FlexDirection.COLUMN)
-                .gapAll(2));
+                .flexDirection(FlexDirection.COLUMN));
+        container.addChildren(cameraOptions, boxSelectOptions);
+        return container;
+    }
 
-        var name = AxiomTheme.label(Component.literal("相机移动"), AxiomTheme.TEXT, 9.0f);
+    private static UIElement buildCameraOptions() {
+        var content = optionsColumn();
+        var name = AxiomTheme.label(Component.literal("相机移动 (1)"), AxiomTheme.TEXT, 9.0f);
         name.layout(layout -> layout.widthPercent(100));
         content.addChildren(name,
                 hint("左键拖动：平移画布"),
@@ -105,10 +126,93 @@ public class ToolBarView extends View {
         return content;
     }
 
+    private UIElement buildBoxSelectOptions() {
+        var content = optionsColumn();
+        var name = AxiomTheme.label(Component.literal("盒选工具 (2)"), AxiomTheme.TEXT, 9.0f);
+        name.layout(layout -> layout.widthPercent(100));
+
+        airModeLabel.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
+        airModeLabel.layout(layout -> layout.widthPercent(100));
+
+        airModeButton.layout(layout -> layout.widthPercent(100).height(14));
+        airModeButton.setFocusable(false);
+        airModeButton.textStyle(style -> style.textColor(AxiomTheme.TEXT).fontSize(8.0f));
+        airModeButton.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(AxiomTheme.CELL))
+                .hoverTexture(AxiomTheme.fill(AxiomTheme.HEADER))
+                .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
+        airModeButton.setOnClick(event -> {
+            EditorTools.BOX_SELECT.toggleAirTargetMode();
+            syncAirMode(true);
+        });
+
+        content.addChildren(name,
+                airModeLabel,
+                airModeButton,
+                hint("左键点击：定角点 1 / 2（第3次重选）"),
+                hint("拖动红/绿/蓝角箭头：单轴微调"),
+                hint("点击对角白块：切换微调角"),
+                hint("Enter 键：固定 / 解锁选区"),
+                hint("Del / Backspace：取消选区"),
+                hint("Ctrl+滚轮：浮空选点并调距（Shift加速）"),
+                hint("X 键：恢复贴合方块"),
+                hint("中键视角 / 右键旋转 / 滚轮缩放"));
+        return content;
+    }
+
+    private static UIElement optionsColumn() {
+        var content = new UIElement();
+        content.layout(layout -> layout
+                .widthPercent(100)
+                .flexDirection(FlexDirection.COLUMN)
+                .gapAll(2));
+        return content;
+    }
+
     private static Label hint(String text) {
         var label = AxiomTheme.label(Component.literal(text), AxiomTheme.TEXT_MUTED, 8.0f);
         label.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
         label.layout(layout -> layout.widthPercent(100));
         return label;
+    }
+
+    private void syncActiveTool(boolean force) {
+        EditorTool active = EditorTools.active();
+        if (force || active != shownTool) {
+            shownTool = active;
+            styleToolButton(cameraButton, active == EditorTools.CAMERA_MOVE);
+            styleToolButton(boxSelectButton, active == EditorTools.BOX_SELECT);
+            cameraOptions.setDisplay(active == EditorTools.CAMERA_MOVE);
+            boxSelectOptions.setDisplay(active == EditorTools.BOX_SELECT);
+        }
+        if (active == EditorTools.BOX_SELECT) {
+            syncAirMode(force);
+        }
+    }
+
+    private void syncAirMode(boolean force) {
+        boolean air = EditorTools.BOX_SELECT.isAirTargetMode();
+        long dist = Math.round(EditorTools.BOX_SELECT.airTargetDistance());
+        if (!force && air == shownAirMode && dist == shownAirDistance) {
+            return;
+        }
+        shownAirMode = air;
+        shownAirDistance = dist;
+        if (air) {
+            airModeLabel.setText(Component.literal("选点：浮空 (" + dist + " 格)"));
+            airModeLabel.textStyle(style -> style.textColor(0xFF7CC8FF));
+            airModeButton.setText(Component.literal("恢复贴合方块 (X)"));
+        } else {
+            airModeLabel.setText(Component.literal("选点：贴合方块"));
+            airModeLabel.textStyle(style -> style.textColor(AxiomTheme.TEXT));
+            airModeButton.setText(Component.literal("切换浮空选点 (X)"));
+        }
+    }
+
+    private static void styleToolButton(Button button, boolean selected) {
+        button.buttonStyle(style -> style
+                .baseTexture(selected ? Sprites.RECT_LIGHT : AxiomTheme.fill(AxiomTheme.CELL))
+                .hoverTexture(Sprites.RECT)
+                .pressedTexture(Sprites.RECT_DARK));
     }
 }

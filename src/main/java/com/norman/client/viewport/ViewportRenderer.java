@@ -62,6 +62,7 @@ public final class ViewportRenderer {
         // The presentation picks both the rectangle and the vertical field of view (see
         // EditorViewport#presentation), so the world is rendered for the shape it is shown in.
         EditorViewport.setMainFov(mainCamera.getFov());
+        EditorCameraController.updatePointerDrags(client);
         EditorViewport.Presentation presentation = EditorViewport.presentation(window, rect);
         int[] size = EditorViewport.targetSize(presentation.rect());
         if (size == null) {

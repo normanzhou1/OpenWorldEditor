@@ -14,7 +14,7 @@ import net.minecraft.resources.Identifier;
 public final class EditorProtocol {
 
     /** Bumped whenever the payload set or any field layout changes. */
-    public static final int VERSION = 2;
+    public static final int VERSION = 4;
 
     public static final Identifier ENTER_EDITOR =
             Identifier.fromNamespaceAndPath("openworldeditor", "enter_editor");
@@ -26,6 +26,12 @@ public final class EditorProtocol {
     /** C2S: a crosshair-hit block offered as the next selection corner. */
     public static final Identifier SELECTION_CORNER =
             Identifier.fromNamespaceAndPath("openworldeditor", "selection_corner");
+    /** C2S: an explicit resized/moved selection box submitted by corner gizmos. */
+    public static final Identifier SELECTION_BOX =
+            Identifier.fromNamespaceAndPath("openworldeditor", "selection_box");
+    /** C2S: clears the active selection on the server. */
+    public static final Identifier CLEAR_SELECTION =
+            Identifier.fromNamespaceAndPath("openworldeditor", "clear_selection");
     /** S2C: the authoritative selection box (or a refusal reason). */
     public static final Identifier SELECTION_STATE =
             Identifier.fromNamespaceAndPath("openworldeditor", "selection_state");

@@ -5,11 +5,17 @@ import com.lowdragmc.lowdraglib2.editor.ui.EditorWindow;
 import com.lowdragmc.lowdraglib2.gui.holder.ModularUIScreen;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.TextArea;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.TextField;
+import com.norman.client.EditorClientNetwork;
+import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
 import com.norman.client.viewport.ViewportLog;
+import com.norman.openworldeditor.network.protocol.ClientEditorState;
+import com.norman.openworldeditor.network.protocol.ClientSelectionState;
+import com.norman.openworldeditor.network.protocol.EditorStatePayload;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
 /**
@@ -28,8 +34,11 @@ import net.minecraft.resources.Identifier;
 public final class EditorSession {
 
     private static final Identifier WINDOW_ID = LDLib2.id("openworldeditor");
+    private static final long ENTER_TIMEOUT_NANOS = 2_000_000_000L;
 
     private static boolean open;
+    private static boolean enterPending;
+    private static long enterRequestedAtNanos;
     private static EditorWindow window;
     private static ClientLevel openedLevel;
     /** True while the editor hid the HUD, i.e. it was visible when the editor opened. */
@@ -47,23 +56,56 @@ public final class EditorSession {
     }
 
     /**
-     * Toggles the editor. Called from the client tick on the physical open key, when no other screen
-     * is in the way.
+     * Toggles the editor. Entering requests server authorization first via
+     * {@link EditorClientNetwork#requestEnter()}; closing notifies the server immediately.
      */
     public static void toggle(Minecraft client) {
         if (open) {
             close(client);
-        } else if (client.gui.screen() == null) {
-            open(client);
+            return;
+        }
+        if (client.gui.screen() != null || client.level == null || client.player == null) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (enterPending && now - enterRequestedAtNanos < ENTER_TIMEOUT_NANOS) {
+            return;
+        }
+        enterPending = true;
+        enterRequestedAtNanos = now;
+        EditorClientNetwork.requestEnter();
+        ViewportLog.event("editor: requested server authorization");
+    }
+
+    /** Applies an authoritative {@link EditorStatePayload} pushed by the server. */
+    public static void onServerState(Minecraft client, EditorStatePayload payload) {
+        boolean wasPending = enterPending;
+        enterPending = false;
+        if (payload.active()) {
+            if (!open) {
+                if (client.gui.screen() == null && client.level != null && client.player != null) {
+                    openAuthorized(client);
+                } else {
+                    EditorClientNetwork.sendExit();
+                }
+            }
+            return;
+        }
+        if (open) {
+            closeInternal(client, false);
+        } else if (wasPending && client.player != null) {
+            client.player.sendOverlayMessage(Component.translatable("message.openworldeditor.enter_refused"));
+            ViewportLog.event("editor: enter request refused by server");
         }
     }
 
-    private static void open(Minecraft client) {
+    private static void openAuthorized(Minecraft client) {
         if (open || client.level == null || client.player == null || client.gui.screen() != null) {
             return;
         }
         ViewportLog.resetBudget();
         EditorCameraController.resetViewMode();
+        EditorTools.reset();
         guiScaleTicks = 0;
         // A 4K window on GUI scale auto ends up around scale 6 (480x300 GUI px), which leaves the
         // dock panes too small for their content and the cube. The editor picks a scale that gives it
@@ -93,6 +135,7 @@ public final class EditorSession {
             EditorViewport.setActive(false);
             restoreHud(client);
             restoreEditorGuiScale(client);
+            EditorClientNetwork.sendExit();
             return;
         }
         window = shown;
@@ -101,15 +144,22 @@ public final class EditorSession {
 
     /** Closes the editor and restores the player pose, the camera and the HUD. */
     public static void close(Minecraft client) {
+        closeInternal(client, true);
+    }
+
+    private static void closeInternal(Minecraft client, boolean notifyServer) {
         if (!open) {
             return;
         }
         open = false;
+        enterPending = false;
         EditorWindow closing = window;
         window = null;
         openedLevel = null;
         // The player pose is restored here, before the screen goes away, so the next frame's main
         // camera is already the player again.
+        EditorTools.reset();
+        ClientSelectionState.reset();
         EditorViewport.setPresentationRect(null);
         EditorViewport.setActive(false);
         EditorCameraController.resetViewMode();
@@ -121,6 +171,9 @@ public final class EditorSession {
         }
         restoreHud(client);
         scheduleEditorGuiScaleRestore(client);
+        if (notifyServer) {
+            EditorClientNetwork.sendExit();
+        }
         ViewportLog.event("editor: closed");
     }
 
@@ -129,13 +182,21 @@ public final class EditorSession {
      * restore the player's pose into the new/missing level, and releases the off-screen GPU target.
      */
     public static void onDisconnectOrLevelChange(Minecraft client) {
-        if (!open && savedGuiScale == null && !hidHud && EditorViewport.targetOrNull() == null) {
+        boolean hasState = open || enterPending || savedGuiScale != null || hidHud
+                || EditorViewport.targetOrNull() != null
+                || ClientEditorState.isActive()
+                || ClientSelectionState.current().present();
+        if (!hasState) {
             return;
         }
         open = false;
+        enterPending = false;
         EditorWindow closing = window;
         window = null;
         openedLevel = null;
+        EditorTools.reset();
+        ClientEditorState.reset();
+        ClientSelectionState.reset();
         EditorViewport.resetWithoutRestore();
         EditorCameraController.resetViewMode();
         if (closing != null) {
@@ -156,19 +217,26 @@ public final class EditorSession {
      * (title-bar X, File menu) and runs the matching cleanup.
      */
     public static void tick(Minecraft client) {
+        if (enterPending && System.nanoTime() - enterRequestedAtNanos >= ENTER_TIMEOUT_NANOS) {
+            enterPending = false;
+        }
         if (open && (client.level == null || client.player == null || client.level != openedLevel)) {
             onDisconnectOrLevelChange(client);
             return;
         }
         if (open && client.gui.screen() == null) {
             open = false;
+            enterPending = false;
             window = null;
             openedLevel = null;
+            EditorTools.reset();
+            ClientSelectionState.reset();
             EditorViewport.setPresentationRect(null);
             EditorViewport.setActive(false);
             EditorCameraController.resetViewMode();
             restoreHud(client);
             scheduleEditorGuiScaleRestore(client);
+            EditorClientNetwork.sendExit();
             ViewportLog.event("editor: closed from its own UI");
             return;
         }

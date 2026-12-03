@@ -9,6 +9,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.FilterMode;
 import com.mojang.blaze3d.textures.GpuSampler;
 import com.norman.client.ldlib.ui.AxiomTheme;
+import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
 import com.norman.client.viewport.ViewportBlit;
@@ -100,7 +101,11 @@ public class ViewportElement extends UIElement {
     private void onMouseDown(UIEvent event) {
         Minecraft client = Minecraft.getInstance();
         switch (event.button) {
-            case LEFT_BUTTON -> EditorCameraController.beginPan(client, event.x, event.y);
+            case LEFT_BUTTON -> {
+                if (!EditorTools.active().onLeftDown(client, event.x, event.y)) {
+                    return;
+                }
+            }
             case MIDDLE_BUTTON -> EditorCameraController.beginLook(client, event.x, event.y);
             case RIGHT_BUTTON -> {
                 // A locked view (top / left / right) refuses rotation: the view cube is the way back
@@ -120,10 +125,10 @@ public class ViewportElement extends UIElement {
         Minecraft client = Minecraft.getInstance();
         if (EditorCameraController.isLooking()) {
             EditorCameraController.look(event.x, event.y);
-        } else if (EditorCameraController.isPanning()) {
-            EditorCameraController.pan(client, event.x, event.y);
         } else if (EditorCameraController.isOrbiting()) {
-            EditorCameraController.orbit(client, event.x, event.y);
+            EditorCameraController.orbit(event.x, event.y);
+        } else if (EditorTools.active().onMouseMove(client, event.x, event.y)) {
+            // Consumed by the active tool (e.g. left-drag panning).
         } else {
             return;
         }
@@ -131,8 +136,13 @@ public class ViewportElement extends UIElement {
     }
 
     private void onMouseUp(UIEvent event) {
+        Minecraft client = Minecraft.getInstance();
         switch (event.button) {
-            case LEFT_BUTTON -> EditorCameraController.endPan();
+            case LEFT_BUTTON -> {
+                if (!EditorTools.active().onLeftUp(client, event.x, event.y)) {
+                    return;
+                }
+            }
             case MIDDLE_BUTTON -> EditorCameraController.endLook();
             case RIGHT_BUTTON -> EditorCameraController.endOrbit();
             default -> {
@@ -143,7 +153,10 @@ public class ViewportElement extends UIElement {
     }
 
     private void onMouseWheel(UIEvent event) {
-        EditorCameraController.dolly(event.deltaY * 1.5);
+        Minecraft client = Minecraft.getInstance();
+        if (!EditorTools.active().onMouseWheel(client, event.x, event.y, event.deltaY)) {
+            EditorCameraController.dolly(event.deltaY * 1.5);
+        }
         event.stopPropagation();
     }
 }

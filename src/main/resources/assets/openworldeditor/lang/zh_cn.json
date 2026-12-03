@@ -23,5 +23,10 @@
   "view.openworldeditor.camera.hint.orbit": "右键旋转 · 滚轮缩放",
   "view.openworldeditor.camera.hint.move": "WASD 平移 · 空格升降",
 
-  "tool.openworldeditor.camera_move": "相机移动 — 右键拖动旋转、滚轮缩放、WASD/空格/Shift 平移"
+  "tool.openworldeditor.camera_move": "相机移动 — 右键拖动旋转、滚轮缩放、WASD/空格/Shift 平移",
+  "tool.openworldeditor.camera_move.name": "相机移动 (1)",
+  "tool.openworldeditor.box_select.name": "盒选工具 (2)",
+  "status.openworldeditor.tool.camera_move": "左键 - 拖动画布    ·    中键 - 视角    ·    右键 - 旋转    ·    滚轮 - 缩放    ·    WASD/空格/Shift - 移动",
+  "status.openworldeditor.tool.box_select": "左键 - 选角/拖箭头微调    ·    Enter - 固定    ·    Del - 取消    ·    Ctrl+滚轮 - 浮空选点",
+  "message.openworldeditor.enter_refused": "无法打开编辑器：需要管理员权限或服务端会话数已达上限"
 }
