@@ -1,0 +1,163 @@
+package com.norman.openworldeditor.engine.world.compat;
+
+import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
+import com.norman.openworldeditor.engine.core.selection.BlockBox;
+import com.norman.openworldeditor.engine.core.volume.HorizontalTransform;
+import com.norman.openworldeditor.engine.world.NbtSanitizer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * Central registry routing block capture, sanitization, transform, validation, and Phase B
+ * publication across active {@link ModCompatBridge} instances, falling back to vanilla BE NBT
+ * handling for unmanaged blocks.
+ */
+public final class ModCompatRegistry {
+
+    private static final CopyOnWriteArrayList<ModCompatBridge> BRIDGES =
+            new CopyOnWriteArrayList<>(List.of(NtmNextCompatBridge.INSTANCE));
+
+    private ModCompatRegistry() {
+    }
+
+    public static void register(ModCompatBridge bridge) {
+        if (bridge != null && !BRIDGES.contains(bridge)) {
+            BRIDGES.add(bridge);
+        }
+    }
+
+    public static void unregister(ModCompatBridge bridge) {
+        if (bridge != null) {
+            BRIDGES.remove(bridge);
+        }
+    }
+
+    public static boolean owns(BlockState state) {
+        if (state == null || state.isAir()) {
+            return false;
+        }
+        for (ModCompatBridge bridge : BRIDGES) {
+            if (bridge.isAvailable() && bridge.owns(state)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean isRelevant(BlockState state) {
+        if (state == null || state.isAir()) {
+            return false;
+        }
+        for (ModCompatBridge bridge : BRIDGES) {
+            if (bridge.isAvailable() && bridge.isRelevant(state)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean hasCompatData(CompoundTag tag) {
+        if (tag == null) {
+            return false;
+        }
+        for (ModCompatBridge bridge : BRIDGES) {
+            if (bridge.hasCompatData(tag)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static CompoundTag captureBlockData(
+            ServerLevel level,
+            BlockPos pos,
+            BlockState state,
+            LevelChunk chunk,
+            HolderLookup.Provider registries,
+            CopyStrategy strategy) {
+        if (state == null || state.isAir()) {
+            return null;
+        }
+        for (ModCompatBridge bridge : BRIDGES) {
+            if (bridge.isAvailable() && bridge.owns(state)) {
+                return bridge.captureBlockData(level, pos, state, chunk, registries, strategy);
+            }
+        }
+        if (state.hasBlockEntity() && chunk != null) {
+            BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
+            if (be != null) {
+                return NbtSanitizer.sanitize(be.saveWithFullMetadata(registries), strategy);
+            }
+        }
+        return null;
+    }
+
+    public static CompoundTag sanitizeBlockData(
+            CompoundTag tag,
+            BlockState state,
+            HolderLookup.Provider registries,
+            CopyStrategy strategy) {
+        if (tag == null) {
+            return null;
+        }
+        CompoundTag current = tag;
+        for (ModCompatBridge bridge : BRIDGES) {
+            if (bridge.isAvailable() && (bridge.owns(state) || bridge.hasCompatData(current))) {
+                current = bridge.sanitizeBlockData(current, state, registries, strategy);
+            }
+        }
+        return current;
+    }
+
+    public static CompoundTag transformBlockData(
+            CompoundTag tag,
+            BlockState state,
+            HorizontalTransform tx) {
+        if (tag == null) {
+            return null;
+        }
+        CompoundTag current = tag;
+        for (ModCompatBridge bridge : BRIDGES) {
+            if (bridge.isAvailable() && (bridge.owns(state) || bridge.hasCompatData(current))) {
+                current = bridge.transformBlockData(current, state, tx);
+            }
+        }
+        return current;
+    }
+
+    public static Optional<String> validateFillTarget(BlockState targetState, BlockBox box) {
+        if (targetState == null) {
+            return Optional.empty();
+        }
+        for (ModCompatBridge bridge : BRIDGES) {
+            if (bridge.isAvailable()) {
+                Optional<String> refusal = bridge.validateFillTarget(targetState, box);
+                if (refusal.isPresent()) {
+                    return refusal;
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    public static void publishChanges(ServerLevel level, Collection<ModCompatBridge.CellChange> changes) {
+        if (level == null || changes == null || changes.isEmpty()) {
+            return;
+        }
+        for (ModCompatBridge bridge : BRIDGES) {
+            if (bridge.isAvailable()) {
+                bridge.publishChanges(level, changes);
+            }
+        }
+    }
+}

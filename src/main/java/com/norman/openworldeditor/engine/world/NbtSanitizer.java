@@ -24,6 +24,8 @@ public final class NbtSanitizer {
 
     private static final long MAX_TAG_BYTES = 2_097_152L;
 
+    private static final Set<String> PRESERVED_COMPAT_SUBTREES = Set.of("hbm_bulk");
+
     private static final Set<String> STRIPPED_SMART_KEYS = Set.of(
             "Items",
             "Inventory",
@@ -63,6 +65,9 @@ public final class NbtSanitizer {
     private static void stripSensitiveFields(CompoundTag tag) {
         List<String> toRemove = null;
         for (String key : tag.keySet()) {
+            if (PRESERVED_COMPAT_SUBTREES.contains(key)) {
+                continue;
+            }
             if (STRIPPED_SMART_KEYS.contains(key)) {
                 if (toRemove == null) {
                     toRemove = new ArrayList<>();
@@ -76,6 +81,9 @@ public final class NbtSanitizer {
             }
         }
         for (String key : tag.keySet()) {
+            if (PRESERVED_COMPAT_SUBTREES.contains(key)) {
+                continue;
+            }
             Tag child = tag.get(key);
             if (child instanceof CompoundTag nested) {
                 stripSensitiveFields(nested);

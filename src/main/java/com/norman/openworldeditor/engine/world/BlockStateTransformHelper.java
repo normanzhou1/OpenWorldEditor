@@ -9,6 +9,8 @@ import com.norman.openworldeditor.engine.core.volume.MirrorAxis;
 import com.norman.openworldeditor.engine.core.volume.PackedPos;
 import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
 import com.norman.openworldeditor.engine.core.volume.Rotation90;
+import com.norman.openworldeditor.engine.world.compat.ModCompatRegistry;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Mirror;
@@ -67,6 +69,18 @@ public final class BlockStateTransformHelper {
             PalettedVolume<BlockState, CompoundTag> source,
             HorizontalTransform tx,
             CopyStrategy strategy) {
+        return transformVolume(source, tx, strategy, null);
+    }
+
+    /**
+     * Applies spatial rotation/mirroring, block-state directional remapping, mod compat data
+     * transformation, and NBT sanitization without mutating {@code source}.
+     */
+    public static PalettedVolume<BlockState, CompoundTag> transformVolume(
+            PalettedVolume<BlockState, CompoundTag> source,
+            HorizontalTransform tx,
+            CopyStrategy strategy,
+            HolderLookup.Provider registries) {
         HorizontalTransform effective = tx == null ? HorizontalTransform.IDENTITY : tx;
         PalettedVolume<BlockState, CompoundTag> moved = effective.apply(source);
         PalettedVolume<BlockState, CompoundTag> result = PalettedVolume.empty(
@@ -85,10 +99,17 @@ public final class BlockStateTransformHelper {
             int y = PackedPos.unpackY(key);
             int z = PackedPos.unpackZ(key);
             BlockState atPos = result.get(x, y, z);
-            if (atPos.hasBlockEntity()) {
-                CompoundTag clean = NbtSanitizer.sanitize(entry.getValue(), strategy);
+            CompoundTag rawTag = entry.getValue();
+            if (!atPos.isAir() && (atPos.hasBlockEntity() || ModCompatRegistry.hasCompatData(rawTag))) {
+                CompoundTag modSanitized = registries != null
+                        ? ModCompatRegistry.sanitizeBlockData(rawTag, atPos, registries, strategy)
+                        : rawTag;
+                CompoundTag clean = NbtSanitizer.sanitize(modSanitized, strategy);
                 if (clean != null) {
-                    result.putBlockEntity(x, y, z, clean);
+                    CompoundTag transformedTag = ModCompatRegistry.transformBlockData(clean, atPos, effective);
+                    if (transformedTag != null) {
+                        result.putBlockEntity(x, y, z, transformedTag);
+                    }
                 }
             }
         }
@@ -155,11 +176,11 @@ public final class BlockStateTransformHelper {
             int x = PackedPos.unpackX(key);
             int y = PackedPos.unpackY(key);
             int z = PackedPos.unpackZ(key);
-            if (out.get(x, y, z).hasBlockEntity()) {
-                CompoundTag tag = NbtSanitizer.decodeTag(entry.getValue());
-                if (tag != null) {
-                    out.putBlockEntity(x, y, z, tag);
-                }
+            BlockState state = out.get(x, y, z);
+            CompoundTag tag = NbtSanitizer.decodeTag(entry.getValue());
+            if (tag != null && !state.isAir()
+                    && (state.hasBlockEntity() || ModCompatRegistry.hasCompatData(tag))) {
+                out.putBlockEntity(x, y, z, tag);
             }
         }
         return out;

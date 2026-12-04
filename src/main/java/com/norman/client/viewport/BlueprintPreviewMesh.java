@@ -10,12 +10,14 @@ import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.BlockStateModelSet;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.state.BlockState;
 import org.joml.Vector3fc;
 
@@ -100,18 +102,33 @@ public final class BlueprintPreviewMesh {
                     Builder builder = null;
 
                     BlockStateModel model = modelSet.get(state);
-                    parts.clear();
-                    RandomSource rand = RandomSource.create(mixSeed(x, y, z));
-                    model.collectParts(BlockAndTintGetter.EMPTY, BlockPos.ZERO, state, rand, parts);
-
+                    boolean invisible = state.getRenderShape() == RenderShape.INVISIBLE;
                     boolean emittedAnyQuad = false;
-                    for (BlockStateModelPart part : parts) {
-                        for (Direction dir : DIRECTIONS) {
-                            if (isNeighborOccluding(volume, sizeX, sizeY, sizeZ, x, y, z, dir)) {
-                                continue;
+                    if (!invisible) {
+                        parts.clear();
+                        RandomSource rand = RandomSource.create(mixSeed(x, y, z));
+                        model.collectParts(BlockAndTintGetter.EMPTY, BlockPos.ZERO, state, rand, parts);
+
+                        for (BlockStateModelPart part : parts) {
+                            for (Direction dir : DIRECTIONS) {
+                                if (isNeighborOccluding(volume, sizeX, sizeY, sizeZ, x, y, z, dir)) {
+                                    continue;
+                                }
+                                List<BakedQuad> quads = part.getQuads(dir);
+                                for (BakedQuad quad : quads) {
+                                    if (!isBlockAtlasQuad(quad)) {
+                                        continue;
+                                    }
+                                    if (builder == null) {
+                                        builder = builders.computeIfAbsent(key, ignored -> new Builder());
+                                    }
+                                    builder.addBakedQuad(x, y, z, quad, state, blockColors);
+                                    totalQuads++;
+                                    emittedAnyQuad = true;
+                                }
                             }
-                            List<BakedQuad> quads = part.getQuads(dir);
-                            for (BakedQuad quad : quads) {
+                            List<BakedQuad> unculled = part.getQuads(null);
+                            for (BakedQuad quad : unculled) {
                                 if (!isBlockAtlasQuad(quad)) {
                                     continue;
                                 }
@@ -123,27 +140,19 @@ public final class BlueprintPreviewMesh {
                                 emittedAnyQuad = true;
                             }
                         }
-                        List<BakedQuad> unculled = part.getQuads(null);
-                        for (BakedQuad quad : unculled) {
-                            if (!isBlockAtlasQuad(quad)) {
-                                continue;
-                            }
-                            if (builder == null) {
-                                builder = builders.computeIfAbsent(key, ignored -> new Builder());
-                            }
-                            builder.addBakedQuad(x, y, z, quad, state, blockColors);
-                            totalQuads++;
-                            emittedAnyQuad = true;
-                        }
                     }
 
                     // Special-rendered blocks (chests, signs, banners) have empty model parts; emit a
-                    // tinted translucent fallback cube using their particle sprite.
-                    if (!emittedAnyQuad) {
+                    // tinted translucent fallback cube using their particle sprite, skipping invisible
+                    // non-BE blocks (multiblock dummy cells, barriers, structure_void) and missingno.
+                    if (!emittedAnyQuad && (!invisible || state.hasBlockEntity())) {
                         TextureAtlasSprite sprite = model
                                 .particleMaterial(BlockAndTintGetter.EMPTY, BlockPos.ZERO, state)
                                 .sprite();
-                        if (sprite != null && sprite.atlasLocation().equals(TextureAtlas.LOCATION_BLOCKS)) {
+                        if (sprite != null
+                                && sprite.atlasLocation().equals(TextureAtlas.LOCATION_BLOCKS)
+                                && sprite.contents() != null
+                                && !MissingTextureAtlasSprite.getLocation().equals(sprite.contents().name())) {
                             for (BlockFace face : BlockFace.values()) {
                                 int nx = x + face.dx();
                                 int ny = y + face.dy();
@@ -199,7 +208,10 @@ public final class BlueprintPreviewMesh {
     }
 
     private static boolean isCellOccluding(BlockState state) {
-        return state != null && !state.isAir() && state.isSolidRender();
+        return state != null
+                && !state.isAir()
+                && state.getRenderShape() != RenderShape.INVISIBLE
+                && state.isSolidRender();
     }
 
     private static boolean isBlockAtlasQuad(BakedQuad quad) {

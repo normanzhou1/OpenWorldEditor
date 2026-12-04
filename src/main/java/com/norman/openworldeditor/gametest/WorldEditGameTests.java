@@ -2,6 +2,7 @@ package com.norman.openworldeditor.gametest;
 
 import com.norman.OpenWorldEditor;
 import com.norman.openworldeditor.engine.core.blueprint.Blueprint;
+import com.norman.openworldeditor.engine.core.blueprint.BlueprintCodec;
 import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
 import com.norman.openworldeditor.engine.core.blueprint.LitematicaCodec;
 import com.norman.openworldeditor.engine.core.blueprint.VanillaStructureCodec;
@@ -14,12 +15,18 @@ import com.norman.openworldeditor.engine.core.world.PlanarizeOptions;
 import com.norman.openworldeditor.engine.world.BlockEditRecord;
 import com.norman.openworldeditor.engine.world.BlockStateTransformHelper;
 import com.norman.openworldeditor.engine.world.EditTaskScheduler;
+import com.norman.openworldeditor.engine.world.NbtSanitizer;
 import com.norman.openworldeditor.engine.world.ServerHistoryStore;
 import com.norman.openworldeditor.engine.world.WorldEditJob;
+import com.norman.openworldeditor.engine.world.compat.ModCompatBridge;
+import com.norman.openworldeditor.engine.world.compat.ModCompatRegistry;
+import com.norman.openworldeditor.engine.world.compat.NtmNextCompatBridge;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.core.Vec3i;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.FunctionGameTestInstance;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -36,22 +43,32 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.LevelAccessor;
+import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.phys.AABB;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.event.RegisterGameTestsEvent;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -82,6 +99,12 @@ public final class WorldEditGameTests {
             fnKey("atomic_move_overlap_and_undo");
     private static final ResourceKey<Consumer<GameTestHelper>> BLUEPRINT_INTEROP_FN =
             fnKey("blueprint_interop_litematic_and_vanilla_nbt");
+    private static final ResourceKey<Consumer<GameTestHelper>> MOD_COMPAT_NON_BE_BRIDGE_FN =
+            fnKey("mod_compat_non_be_bridge_lifecycle");
+    private static final ResourceKey<Consumer<GameTestHelper>> NTM_BULK_SANITIZER_AND_REGISTRY_FN =
+            fnKey("ntm_bulk_sanitizer_and_registry");
+    private static final ResourceKey<Consumer<GameTestHelper>> NTM_NEXT_LIVE_COMPAT_FN =
+            fnKey("ntm_next_live_zirnox_and_pipe_compat");
 
     static {
         TEST_FUNCTIONS.register(LARGE_FILL_AND_UNDO_FN.identifier().getPath(),
@@ -98,6 +121,12 @@ public final class WorldEditGameTests {
                 () -> WorldEditGameTests::atomicMoveOverlapAndUndo);
         TEST_FUNCTIONS.register(BLUEPRINT_INTEROP_FN.identifier().getPath(),
                 () -> WorldEditGameTests::blueprintInteropLitematicAndVanillaNbt);
+        TEST_FUNCTIONS.register(MOD_COMPAT_NON_BE_BRIDGE_FN.identifier().getPath(),
+                () -> WorldEditGameTests::modCompatNonBeBridgeLifecycle);
+        TEST_FUNCTIONS.register(NTM_BULK_SANITIZER_AND_REGISTRY_FN.identifier().getPath(),
+                () -> WorldEditGameTests::ntmBulkSanitizerAndRegistry);
+        TEST_FUNCTIONS.register(NTM_NEXT_LIVE_COMPAT_FN.identifier().getPath(),
+                () -> WorldEditGameTests::ntmNextLiveZirnoxAndPipeCompat);
     }
 
     private WorldEditGameTests() {
@@ -122,6 +151,9 @@ public final class WorldEditGameTests {
         registerFunctionTest(event, CLIPBOARD_ROTATE_MIRROR_SMART_COPY_FN, data);
         registerFunctionTest(event, ATOMIC_MOVE_OVERLAP_AND_UNDO_FN, data);
         registerFunctionTest(event, BLUEPRINT_INTEROP_FN, data);
+        registerFunctionTest(event, MOD_COMPAT_NON_BE_BRIDGE_FN, data);
+        registerFunctionTest(event, NTM_BULK_SANITIZER_AND_REGISTRY_FN, data);
+        registerFunctionTest(event, NTM_NEXT_LIVE_COMPAT_FN, data);
     }
 
     private static void registerFunctionTest(
@@ -747,6 +779,489 @@ public final class WorldEditGameTests {
                     ServerHistoryStore.clearPlayer(playerId);
                 })
                 .thenSucceed();
+    }
+
+    private static void modCompatNonBeBridgeLifecycle(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ServerHistoryStore.clearPlayer(playerId);
+
+        BlockPos srcMin = helper.absolutePos(new BlockPos(0, 2, 0));
+        BlockPos srcMax = helper.absolutePos(new BlockPos(1, 2, 0));
+        BlockBox srcBox = BlockBox.between(
+                srcMin.getX(), srcMin.getY(), srcMin.getZ(),
+                srcMax.getX(), srcMax.getY(), srcMax.getZ());
+        BlockPos overlapDest = srcMin.offset(1, 0, 0);
+        BlockPos finalEnd = srcMin.offset(2, 0, 0);
+
+        // Simulated non-BE external graph state (like NTM FluidPipeGraph) keyed by live world BlockPos.
+        Map<BlockPos, String> simulatedPipeGraph = new LinkedHashMap<>();
+        simulatedPipeGraph.put(srcMin, "fluid_steam");
+        simulatedPipeGraph.put(srcMax, "fluid_steam");
+
+        level.setBlock(srcMin, Blocks.IRON_BLOCK.defaultBlockState(), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+        level.setBlock(srcMax, Blocks.IRON_BLOCK.defaultBlockState(), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+        level.setBlock(finalEnd, Blocks.AIR.defaultBlockState(), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+
+        ModCompatBridge mockBridge = new ModCompatBridge() {
+            private static final String KEY = "test_compat_fluid";
+
+            @Override
+            public String id() {
+                return "gametest_non_be_compat";
+            }
+
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+
+            @Override
+            public boolean owns(BlockState state) {
+                return state != null && state.is(Blocks.IRON_BLOCK);
+            }
+
+            @Override
+            public boolean isRelevant(BlockState state) {
+                return owns(state);
+            }
+
+            @Override
+            public boolean hasCompatData(CompoundTag tag) {
+                return tag != null && tag.contains(KEY);
+            }
+
+            @Override
+            public CompoundTag captureBlockData(
+                    ServerLevel srv,
+                    BlockPos pos,
+                    BlockState state,
+                    LevelChunk chunk,
+                    HolderLookup.Provider registries,
+                    CopyStrategy strategy) {
+                if (!owns(state)) {
+                    return null;
+                }
+                String fluid = simulatedPipeGraph.get(pos.immutable());
+                if (fluid == null) {
+                    return null;
+                }
+                CompoundTag tag = new CompoundTag();
+                tag.putString(KEY, fluid);
+                return tag;
+            }
+
+            @Override
+            public Optional<String> validateFillTarget(BlockState targetState, BlockBox box) {
+                if (owns(targetState)) {
+                    return Optional.of("Simulated non-fillable core");
+                }
+                return Optional.empty();
+            }
+
+            @Override
+            public void publishChanges(ServerLevel srv, Collection<CellChange> changes) {
+                if (!srv.equals(level)) {
+                    return;
+                }
+                for (CellChange change : changes) {
+                    if (owns(change.oldState()) || owns(change.newState())) {
+                        simulatedPipeGraph.remove(change.pos());
+                    }
+                }
+                for (CellChange change : changes) {
+                    if (owns(change.newState()) && hasCompatData(change.placedTag())) {
+                        simulatedPipeGraph.put(change.pos().immutable(), change.placedTag().getStringOr(KEY, ""));
+                    }
+                }
+            }
+        };
+
+        ModCompatRegistry.register(mockBridge);
+        try {
+            helper.assertTrue(
+                    ModCompatRegistry.validateFillTarget(Blocks.IRON_BLOCK.defaultBlockState(), srcBox).isPresent(),
+                    "Expected fill target refusal from compat bridge");
+
+            PalettedVolume<BlockState, CompoundTag> captured =
+                    WorldEditJob.captureSelection(level, srcBox, CopyStrategy.SMART_COPY);
+            helper.assertTrue(captured.blockEntity(0, 0, 0) != null,
+                    "Non-BE compat tag missing after captureSelection");
+
+            PalettedVolume<BlockState, CompoundTag> transformed = BlockStateTransformHelper.transformVolume(
+                    captured, HorizontalTransform.IDENTITY, CopyStrategy.SMART_COPY, level.registryAccess());
+            Blueprint bp = BlockStateTransformHelper.toBlueprint(
+                    transformed, "CompatPipe", "GameTest", CopyStrategy.SMART_COPY);
+            PalettedVolume<BlockState, CompoundTag> roundTripped = BlockStateTransformHelper.fromBlueprint(bp);
+            helper.assertTrue(roundTripped.blockEntity(0, 0, 0) != null
+                            && "fluid_steam".equals(roundTripped.blockEntity(0, 0, 0).getStringOr("test_compat_fluid", "")),
+                    "Non-BE compat tag lost during transform/blueprint roundtrip");
+
+            AtomicReference<JobOutcome> moveResult = new AtomicReference<>();
+            EditTaskScheduler.enqueuePasteOrMove(
+                    ExecutionContext.creative(playerId),
+                    level,
+                    overlapDest,
+                    roundTripped,
+                    srcBox,
+                    false,
+                    false,
+                    "gametest compat move",
+                    (ok, txId, aff, bytes, msg) -> moveResult.set(new JobOutcome(ok, txId, aff, msg)));
+
+            AtomicReference<JobOutcome> undoResult = new AtomicReference<>();
+            helper.startSequence()
+                    .thenWaitUntil(() -> {
+                        JobOutcome move = moveResult.get();
+                        helper.assertTrue(move != null, "Compat move job did not finish");
+                        helper.assertTrue(move.success(), "Compat move failed: " + move.message());
+                        helper.assertTrue(simulatedPipeGraph.get(srcMin) == null,
+                                "Cleared source node not retired from external graph");
+                        helper.assertTrue("fluid_steam".equals(simulatedPipeGraph.get(overlapDest)),
+                                "Overlapping destination node missing fluid data after move");
+                        helper.assertTrue("fluid_steam".equals(simulatedPipeGraph.get(finalEnd)),
+                                "Moved destination end node missing fluid data after move");
+
+                        BlockEditRecord record = ServerHistoryStore.find(playerId, move.txId()).orElse(null);
+                        helper.assertTrue(record != null, "Missing compat move history record");
+                        EditTaskScheduler.enqueueReplayBatch(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                List.of(record),
+                                true,
+                                (ok, txId, aff, bytes, msg) -> undoResult.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome undo = undoResult.get();
+                        helper.assertTrue(undo != null, "Compat move undo did not finish");
+                        try {
+                            helper.assertTrue(undo.success(), "Compat move undo failed: " + undo.message());
+                            helper.assertTrue("fluid_steam".equals(simulatedPipeGraph.get(srcMin)),
+                                    "Original source node missing fluid data after undo");
+                            helper.assertTrue("fluid_steam".equals(simulatedPipeGraph.get(srcMax)),
+                                    "Original overlap node missing fluid data after undo");
+                            helper.assertTrue(simulatedPipeGraph.get(finalEnd) == null,
+                                    "Moved end node not retired from external graph after undo");
+                            ServerHistoryStore.clearPlayer(playerId);
+                        } finally {
+                            ModCompatRegistry.unregister(mockBridge);
+                        }
+                    })
+                    .thenSucceed();
+        } catch (RuntimeException e) {
+            ModCompatRegistry.unregister(mockBridge);
+            throw e;
+        }
+    }
+
+    private static void ntmBulkSanitizerAndRegistry(GameTestHelper helper) {
+        CompoundTag raw = new CompoundTag();
+        raw.putString("id", "hbm:fluid_pipe");
+        raw.putInt("x", 10);
+        raw.putInt("y", 64);
+        raw.putInt("z", -5);
+        raw.putInt("Energy", 50000);
+        raw.putString("Inventory", "secret");
+
+        CompoundTag nested = new CompoundTag();
+        nested.putString("Items", "should_strip");
+        nested.putString("Mode", "keep_me");
+        raw.put("Custom", nested);
+
+        CompoundTag hbmBulk = new CompoundTag();
+        hbmBulk.putString("block", "hbm:fluid_pipe");
+        hbmBulk.putString("fluid", "hbm:water");
+        hbmBulk.putBoolean("entity", false);
+        hbmBulk.putInt("Energy", 999);
+        hbmBulk.putLongArray("cells", new long[]{1L, 2L, 3L});
+        CompoundTag links = new CompoundTag();
+        links.putIntArray("hbm:power_net", new int[]{1, 0, 0});
+        hbmBulk.put("links", links);
+        raw.put(NtmNextCompatBridge.BULK_KEY, hbmBulk);
+
+        CompoundTag sanitized = NbtSanitizer.sanitize(raw, CopyStrategy.SMART_COPY);
+        helper.assertTrue(sanitized != null, "Sanitized tag must not be null");
+        helper.assertTrue(!sanitized.contains("x") && !sanitized.contains("Energy") && !sanitized.contains("Inventory"),
+                "SMART_COPY must strip root coords and sensitive keys");
+        helper.assertTrue(!sanitized.getCompoundOrEmpty("Custom").contains("Items")
+                        && "keep_me".equals(sanitized.getCompoundOrEmpty("Custom").getStringOr("Mode", "")),
+                "SMART_COPY must strip nested Items while preserving Custom.Mode");
+
+        helper.assertTrue(sanitized.contains(NtmNextCompatBridge.BULK_KEY),
+                "SMART_COPY must preserve hbm_bulk subtree");
+        CompoundTag keptBulk = sanitized.getCompoundOrEmpty(NtmNextCompatBridge.BULK_KEY);
+        helper.assertTrue("hbm:water".equals(keptBulk.getStringOr("fluid", ""))
+                        && keptBulk.getIntOr("Energy", -1) == 999
+                        && keptBulk.contains("cells")
+                        && keptBulk.getCompoundOrEmpty("links").contains("hbm:power_net"),
+                "hbm_bulk fields damaged by SMART_COPY sanitizer");
+
+        byte[] encoded = NbtSanitizer.encodeTag(sanitized);
+        CompoundTag decoded = NbtSanitizer.decodeTag(encoded);
+        helper.assertTrue(decoded != null && ModCompatRegistry.hasCompatData(decoded),
+                "ModCompatRegistry.hasCompatData must stay true even when NTM NEXT is absent");
+        boolean hbmLoaded = ModList.get().isLoaded("hbm");
+        helper.assertTrue("hbm".equals(NtmNextCompatBridge.INSTANCE.id())
+                        && NtmNextCompatBridge.INSTANCE.isAvailable() == hbmLoaded
+                        && !NtmNextCompatBridge.INSTANCE.owns(Blocks.STONE.defaultBlockState()),
+                "NtmNextCompatBridge availability mismatch for hbmLoaded=" + hbmLoaded);
+        helper.succeed();
+    }
+
+    private static void ntmNextLiveZirnoxAndPipeCompat(GameTestHelper helper) {
+        if (!ModList.get().isLoaded("hbm")) {
+            helper.succeed();
+            return;
+        }
+        helper.assertTrue(NtmNextCompatBridge.INSTANCE.isAvailable(),
+                "Expected NtmNextCompatBridge to be active when hbm is loaded");
+
+        Block zirnoxBlock = BuiltInRegistries.BLOCK.getOptional(
+                Identifier.fromNamespaceAndPath("hbm", "reactor_zirnox")).orElse(null);
+        Block pipeBlock = BuiltInRegistries.BLOCK.getOptional(
+                Identifier.fromNamespaceAndPath("hbm", "fluid_pipe")).orElse(null);
+        helper.assertTrue(zirnoxBlock != null && pipeBlock != null,
+                "Expected hbm:reactor_zirnox and hbm:fluid_pipe to be registered");
+
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ServerHistoryStore.clearPlayer(playerId);
+
+        // Clean a 15x8x12 test arena above floor y=1.
+        for (int dy = 2; dy <= 7; dy++) {
+            for (int dz = 0; dz <= 10; dz++) {
+                for (int dx = 0; dx <= 14; dx++) {
+                    level.setBlock(helper.absolutePos(new BlockPos(dx, dy, dz)),
+                            Blocks.AIR.defaultBlockState(), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+                }
+            }
+        }
+
+        BlockPos srcCorePos = helper.absolutePos(new BlockPos(3, 2, 3));
+        try {
+            Class<?> cCore = Class.forName("com.hbm.blocks.multiblock.MultiblockCoreBlock");
+            Class<?> cPipe = Class.forName("com.hbm.blocks.network.FluidPipeBlock");
+            var mPlaceAssembled = cCore.getMethod(
+                    "placeAssembled", LevelAccessor.class, BlockPos.class, Direction.class);
+            var mOwnerOf = cCore.getMethod("ownerOf", net.minecraft.world.level.Level.class, BlockPos.class);
+            var mRetypeNode = cPipe.getMethod("retypeNode", ServerLevel.class, long.class, Fluid.class);
+            var mPipeFluidAt = cPipe.getMethod("pipeFluidAt", LevelReader.class, BlockPos.class);
+
+            mPlaceAssembled.invoke(zirnoxBlock, level, srcCorePos, Direction.NORTH);
+            BlockPos srcDummyProbe = srcCorePos.offset(1, 0, 0);
+            helper.assertTrue(!level.getBlockState(srcDummyProbe).isAir()
+                            && mOwnerOf.invoke(null, level, srcDummyProbe) != null,
+                    "Placed ZIRNOX dummy cell missing ownerOf index before move at " + srcDummyProbe);
+
+            BlockPos[] srcPipes = {
+                    helper.absolutePos(new BlockPos(1, 2, 6)),
+                    helper.absolutePos(new BlockPos(2, 2, 6)),
+                    helper.absolutePos(new BlockPos(3, 2, 6))
+            };
+            for (BlockPos p : srcPipes) {
+                level.setBlock(p, pipeBlock.defaultBlockState(), Block.UPDATE_ALL);
+                mRetypeNode.invoke(null, level, p.asLong(), Fluids.WATER);
+                helper.assertTrue(mPipeFluidAt.invoke(null, level, p) == Fluids.WATER,
+                        "Pipe fluid setup failed at " + p);
+            }
+
+            BlockPos srcMin = helper.absolutePos(new BlockPos(1, 2, 1));
+            BlockPos srcMax = helper.absolutePos(new BlockPos(5, 6, 6));
+            BlockBox srcBox = BlockBox.between(
+                    srcMin.getX(), srcMin.getY(), srcMin.getZ(),
+                    srcMax.getX(), srcMax.getY(), srcMax.getZ());
+
+            // 1. Validate fill target rules.
+            helper.assertTrue(ModCompatRegistry.validateFillTarget(zirnoxBlock.defaultBlockState(), srcBox).isPresent(),
+                    "Expected fill target refusal for MultiblockCoreBlock");
+            helper.assertTrue(ModCompatRegistry.validateFillTarget(pipeBlock.defaultBlockState(), srcBox).isEmpty(),
+                    "Fluid pipe should be allowed as fill target");
+
+            // 2. Capture with SMART_COPY (default Ctrl+C) -> BlueprintCodec (.indbp) roundtrip, AND
+            // capture with FULL_DATA -> CW90 transform -> atomic Move ZIRNOX + typed pipes.
+            PalettedVolume<BlockState, CompoundTag> smartCaptured =
+                    WorldEditJob.captureSelection(level, srcBox, CopyStrategy.SMART_COPY);
+            Blueprint smartBp = BlockStateTransformHelper.toBlueprint(
+                    smartCaptured, "LiveZirnoxSmart", "GameTest", CopyStrategy.SMART_COPY);
+            byte[] indbpBytes;
+            try {
+                indbpBytes = BlueprintCodec.write(smartBp);
+            } catch (IOException ioEx) {
+                helper.fail("BlueprintCodec.write failed for NTM ZIRNOX+pipe: " + ioEx.getMessage());
+                return;
+            }
+            Blueprint smartRead;
+            try {
+                smartRead = BlueprintCodec.read(indbpBytes);
+            } catch (IOException ioEx) {
+                helper.fail("BlueprintCodec.read failed for NTM ZIRNOX+pipe: " + ioEx.getMessage());
+                return;
+            }
+            PalettedVolume<BlockState, CompoundTag> smartDecoded = BlockStateTransformHelper.fromBlueprint(smartRead);
+            BlockPos relPipe = srcPipes[0].subtract(srcMin);
+            CompoundTag roundTrippedPipeTag = smartDecoded.blockEntity(relPipe.getX(), relPipe.getY(), relPipe.getZ());
+            helper.assertTrue(roundTrippedPipeTag != null && ModCompatRegistry.hasCompatData(roundTrippedPipeTag),
+                    "SMART_COPY .indbp roundtrip dropped non-BE fluid pipe hbm_bulk data");
+
+            PalettedVolume<BlockState, CompoundTag> captured =
+                    WorldEditJob.captureSelection(level, srcBox, CopyStrategy.FULL_DATA);
+            HorizontalTransform tx = HorizontalTransform.IDENTITY.rotateCw90();
+            PalettedVolume<BlockState, CompoundTag> transformed = BlockStateTransformHelper.transformVolume(
+                    captured, tx, CopyStrategy.FULL_DATA, level.registryAccess());
+            BlockPos destOrigin = helper.absolutePos(new BlockPos(7, 2, 1));
+            BlockBox destBox = BlockBox.between(
+                    destOrigin.getX(), destOrigin.getY(), destOrigin.getZ(),
+                    destOrigin.getX() + transformed.sizeX() - 1,
+                    destOrigin.getY() + transformed.sizeY() - 1,
+                    destOrigin.getZ() + transformed.sizeZ() - 1);
+
+            AtomicReference<JobOutcome> moveResult = new AtomicReference<>();
+            AtomicReference<JobOutcome> undoResult = new AtomicReference<>();
+            AtomicReference<JobOutcome> clearFillResult = new AtomicReference<>();
+            AtomicReference<JobOutcome> pipeFillResult = new AtomicReference<>();
+
+            BlockPos fillPipesMin = helper.absolutePos(new BlockPos(7, 2, 8));
+            BlockPos fillPipesMax = helper.absolutePos(new BlockPos(9, 2, 8));
+            BlockBox fillPipesBox = BlockBox.between(
+                    fillPipesMin.getX(), fillPipesMin.getY(), fillPipesMin.getZ(),
+                    fillPipesMax.getX(), fillPipesMax.getY(), fillPipesMax.getZ());
+
+            EditTaskScheduler.enqueuePasteOrMove(
+                    ExecutionContext.creative(playerId),
+                    level,
+                    destOrigin,
+                    transformed,
+                    srcBox,
+                    false,
+                    false,
+                    "gametest ntm live move",
+                    (ok, txId, aff, bytes, msg) -> moveResult.set(new JobOutcome(ok, txId, aff, msg)));
+
+            helper.startSequence()
+                    .thenWaitUntil(() -> {
+                        JobOutcome move = moveResult.get();
+                        helper.assertTrue(move != null, "NTM live move did not finish");
+                        helper.assertTrue(move.success(), "NTM live move failed: " + move.message());
+                        helper.assertTrue(level.getBlockState(srcCorePos).isAir(),
+                                "Source ZIRNOX core should be cleared after move");
+
+                        try {
+                            helper.assertTrue(mOwnerOf.invoke(null, level, srcDummyProbe) == null,
+                                    "Cleared source dummy cell still indexed in MultiblockCoreIndex");
+                            BlockPos destCore = findBlockInBox(level, destBox, zirnoxBlock);
+                            helper.assertTrue(destCore != null, "Moved ZIRNOX core missing in destination box");
+                            BlockPos destDummy = destCore.offset(1, 0, 0);
+                            helper.assertTrue(!level.getBlockState(destDummy).isAir(),
+                                    "Moved ZIRNOX dummy cell missing at " + destDummy);
+                            helper.assertTrue(mOwnerOf.invoke(null, level, destDummy) != null,
+                                    "Moved ZIRNOX dummy cell missing MultiblockCoreIndex ownership");
+
+                            int movedWaterPipes = 0;
+                            for (int z = destBox.minZ(); z <= destBox.maxZ(); z++) {
+                                for (int y = destBox.minY(); y <= destBox.maxY(); y++) {
+                                    for (int x = destBox.minX(); x <= destBox.maxX(); x++) {
+                                        BlockPos p = new BlockPos(x, y, z);
+                                        if (level.getBlockState(p).is(pipeBlock)
+                                                && mPipeFluidAt.invoke(null, level, p) == Fluids.WATER) {
+                                            movedWaterPipes++;
+                                        }
+                                    }
+                                }
+                            }
+                            helper.assertTrue(movedWaterPipes == 3,
+                                    "Expected 3 moved WATER pipes in destBox, found " + movedWaterPipes);
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+
+                        BlockEditRecord moveRec = ServerHistoryStore.find(playerId, move.txId()).orElse(null);
+                        helper.assertTrue(moveRec != null, "Missing NTM live move history record");
+                        EditTaskScheduler.enqueueReplayBatch(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                List.of(moveRec),
+                                true,
+                                (ok, txId, aff, bytes, msg) -> undoResult.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome undo = undoResult.get();
+                        helper.assertTrue(undo != null, "NTM live undo did not finish");
+                        helper.assertTrue(undo.success(), "NTM live undo failed: " + undo.message());
+                        helper.assertTrue(level.getBlockState(srcCorePos).is(zirnoxBlock),
+                                "Restored ZIRNOX core missing at source");
+                        try {
+                            helper.assertTrue(mOwnerOf.invoke(null, level, srcDummyProbe) != null,
+                                    "Restored ZIRNOX dummy cell lost ownership index on undo");
+                            for (BlockPos p : srcPipes) {
+                                helper.assertTrue(level.getBlockState(p).is(pipeBlock)
+                                                && mPipeFluidAt.invoke(null, level, p) == Fluids.WATER,
+                                        "Restored pipe missing fluid on undo at " + p);
+                            }
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+
+                        // 3. Test Fill replacing live ZIRNOX + pipes cleanly with stone.
+                        EditTaskScheduler.enqueueFill(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                srcBox,
+                                Blocks.STONE.defaultBlockState(),
+                                "gametest ntm clear fill",
+                                (ok, txId, aff, bytes, msg) -> clearFillResult.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome fill = clearFillResult.get();
+                        helper.assertTrue(fill != null, "NTM clear fill did not finish");
+                        helper.assertTrue(fill.success(), "NTM clear fill failed: " + fill.message());
+                        helper.assertTrue(level.getBlockState(srcCorePos).is(Blocks.STONE),
+                                "ZIRNOX core was not replaced by fill");
+                        try {
+                            helper.assertTrue(mOwnerOf.invoke(null, level, srcDummyProbe) == null,
+                                    "Stale ZIRNOX index remained after fill overwrite");
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+
+                        // 4. Test Fill with hbm:fluid_pipe updates arm connections and network.
+                        EditTaskScheduler.enqueueFill(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                fillPipesBox,
+                                pipeBlock.defaultBlockState(),
+                                "gametest ntm pipe fill",
+                                (ok, txId, aff, bytes, msg) -> pipeFillResult.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome pipeFill = pipeFillResult.get();
+                        helper.assertTrue(pipeFill != null, "NTM pipe fill did not finish");
+                        helper.assertTrue(pipeFill.success(), "NTM pipe fill failed: " + pipeFill.message());
+                        BlockPos midPipe = fillPipesMin.offset(1, 0, 0);
+                        BlockState midState = level.getBlockState(midPipe);
+                        helper.assertTrue(midState.is(pipeBlock)
+                                        && midState.getValue(BlockStateProperties.EAST)
+                                        && midState.getValue(BlockStateProperties.WEST),
+                                "Expected middle filled pipe to connect EAST and WEST, got " + midState);
+                        ServerHistoryStore.clearPlayer(playerId);
+                    })
+                    .thenSucceed();
+        } catch (ReflectiveOperationException e) {
+            helper.fail("Reflection setup for NTM live GameTest failed: " + e);
+        }
+    }
+
+    private static BlockPos findBlockInBox(ServerLevel level, BlockBox box, Block target) {
+        for (int y = box.minY(); y <= box.maxY(); y++) {
+            for (int z = box.minZ(); z <= box.maxZ(); z++) {
+                for (int x = box.minX(); x <= box.maxX(); x++) {
+                    BlockPos p = new BlockPos(x, y, z);
+                    if (level.getBlockState(p).is(target)) {
+                        return p;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private static void setSingleChestItem(ServerLevel level, BlockPos pos, Item item, int count) {

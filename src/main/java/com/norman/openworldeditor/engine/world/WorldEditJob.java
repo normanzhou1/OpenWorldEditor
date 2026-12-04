@@ -6,6 +6,8 @@ import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
 import com.norman.openworldeditor.engine.core.world.ExecutionContext;
 import com.norman.openworldeditor.engine.core.world.PlanarizeOptions;
 import com.norman.openworldeditor.engine.core.world.TerrainPlanarizer;
+import com.norman.openworldeditor.engine.world.compat.ModCompatBridge;
+import com.norman.openworldeditor.engine.world.compat.ModCompatRegistry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -23,8 +25,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -91,12 +95,14 @@ public final class WorldEditJob {
     private final List<BlockPos> sourceWriteOrder = new ArrayList<>();
     private final List<BlockPos> lifecyclePositions = new ArrayList<>();
     private final List<BlockPos> boundaryShellPositions = new ArrayList<>();
+    private final Map<Long, ModCompatBridge.CellChange> compatChanges = new LinkedHashMap<>();
     private final BlockPos.MutableBlockPos scratchPos = new BlockPos.MutableBlockPos();
 
     private int cursor;
     private int sourceCursor;
     private int affectedBlocks;
     private int testFailAtPhaseACursor = -1;
+    private boolean phaseBCompatPublished;
     private boolean ticketsAcquired;
     private boolean finished;
 
@@ -241,15 +247,10 @@ public final class WorldEditJob {
                             }
                             int lx = x - box.minX();
                             volume.set(lx, ly, lz, state);
-                            if (state.hasBlockEntity()) {
-                                BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
-                                if (be != null) {
-                                    CompoundTag tag = NbtSanitizer.sanitize(
-                                            be.saveWithFullMetadata(registries), strategy);
-                                    if (tag != null) {
-                                        volume.putBlockEntity(lx, ly, lz, tag);
-                                    }
-                                }
+                            CompoundTag tag = ModCompatRegistry.captureBlockData(
+                                    level, pos, state, chunk, registries, strategy);
+                            if (tag != null) {
+                                volume.putBlockEntity(lx, ly, lz, tag);
                             }
                         }
                     }
@@ -497,11 +498,10 @@ public final class WorldEditJob {
         int ly = pos.getY() - targetBox.minY();
         int lz = pos.getZ() - targetBox.minZ();
         destVolume.set(lx, ly, lz, oldState);
-        if (oldState.hasBlockEntity()) {
-            BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
-            if (be != null) {
-                destVolume.putBlockEntity(lx, ly, lz, be.saveWithFullMetadata(registries));
-            }
+        CompoundTag tag = ModCompatRegistry.captureBlockData(
+                level, pos, oldState, chunk, registries, CopyStrategy.FULL_DATA);
+        if (tag != null) {
+            destVolume.putBlockEntity(lx, ly, lz, tag);
         }
     }
 
@@ -534,7 +534,8 @@ public final class WorldEditJob {
                         continue;
                     }
                     out.set(lx, ly, lz, pasteState);
-                    if (pasteTag != null && pasteState.hasBlockEntity()) {
+                    if (pasteTag != null && !pasteState.isAir()
+                            && (pasteState.hasBlockEntity() || ModCompatRegistry.hasCompatData(pasteTag))) {
                         out.putBlockEntity(lx, ly, lz, pasteTag.copy());
                     } else {
                         out.removeBlockEntity(lx, ly, lz);
@@ -594,6 +595,7 @@ public final class WorldEditJob {
             LevelChunk chunk = getLoadedChunk(chunkSource, pos.getX() >> 4, pos.getZ() >> 4);
             BlockState oldState = chunk.getBlockState(pos);
             if (!oldState.isAir() || oldState.hasBlockEntity()) {
+                recordCompatChange(compatChanges, pos, oldState, air, null);
                 if (oldState.hasBlockEntity()) {
                     chunk.removeBlockEntity(pos);
                 }
@@ -658,11 +660,14 @@ public final class WorldEditJob {
             }
 
             if (changed) {
+                recordCompatChange(compatChanges, pos, oldState, targetState, targetBeTag);
                 if (hasOldBe) {
                     chunk.removeBlockEntity(pos);
                 }
                 chunk.setBlockState(pos, targetState, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
-                if (targetBeTag != null && targetState.hasBlockEntity()) {
+                boolean deferredToCompat = ModCompatRegistry.owns(targetState)
+                        && ModCompatRegistry.hasCompatData(targetBeTag);
+                if (targetBeTag != null && targetState.hasBlockEntity() && !deferredToCompat) {
                     BlockEntity restored = BlockEntity.loadStatic(
                             pos, targetState, targetBeTag.copy(), registries);
                     if (restored != null) {
@@ -679,6 +684,9 @@ public final class WorldEditJob {
                     lifecyclePositions.add(pos);
                 }
             } else if (BlockWriteClassifier.isLifecycleBlock(targetState)) {
+                if (ModCompatRegistry.owns(targetState) && isTargetedPasteCell(lx, ly, lz, inClearedSource)) {
+                    recordCompatChange(compatChanges, pos, oldState, targetState, targetBeTag);
+                }
                 lifecyclePositions.add(pos);
             }
 
@@ -702,7 +710,7 @@ public final class WorldEditJob {
         int idx = trackSourceCursor ? sourceCursor : 0;
         while (idx < total) {
             BlockPos pos = order.get(idx);
-            writeSnapshotCell(chunkSource, registries, pos, regionBox, snapshot, true);
+            writeSnapshotCell(chunkSource, registries, pos, regionBox, snapshot, true, compatChanges);
             idx++;
             if (trackSourceCursor) {
                 sourceCursor = idx;
@@ -720,7 +728,8 @@ public final class WorldEditJob {
             BlockPos pos,
             BlockBox regionBox,
             PalettedVolume<BlockState, CompoundTag> snapshot,
-            boolean collectLifecycle) {
+            boolean collectLifecycle,
+            Map<Long, ModCompatBridge.CellChange> changeSink) {
         int lx = pos.getX() - regionBox.minX();
         int ly = pos.getY() - regionBox.minY();
         int lz = pos.getZ() - regionBox.minZ();
@@ -728,11 +737,16 @@ public final class WorldEditJob {
         CompoundTag oldTag = snapshot.blockEntity(lx, ly, lz);
         LevelChunk chunk = getLoadedChunk(chunkSource, pos.getX() >> 4, pos.getZ() >> 4);
         BlockState liveState = chunk.getBlockState(pos);
+        if (changeSink != null && (liveState != oldState || liveState.hasBlockEntity() || oldTag != null
+                || ModCompatRegistry.owns(liveState) || ModCompatRegistry.owns(oldState))) {
+            recordCompatChange(changeSink, pos, liveState, oldState, oldTag);
+        }
         if (liveState.hasBlockEntity()) {
             chunk.removeBlockEntity(pos);
         }
         chunk.setBlockState(pos, oldState, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
-        if (oldTag != null && oldState.hasBlockEntity()) {
+        boolean deferredToCompat = ModCompatRegistry.owns(oldState) && ModCompatRegistry.hasCompatData(oldTag);
+        if (oldTag != null && oldState.hasBlockEntity() && !deferredToCompat) {
             BlockEntity restored = BlockEntity.loadStatic(pos, oldState, oldTag.copy(), registries);
             if (restored != null) {
                 chunk.addAndRegisterBlockEntity(restored);
@@ -746,6 +760,35 @@ public final class WorldEditJob {
                 lifecyclePositions.add(pos);
             }
         }
+    }
+
+    private boolean isTargetedPasteCell(int lx, int ly, int lz, boolean inClearedSource) {
+        if (pasteSpec == null) {
+            return true;
+        }
+        int ry = ly + (box.minY() - rawBox.minY());
+        BlockState srcState = pasteSpec.pasteVolume().get(lx, ry, lz);
+        if (!pasteSpec.pasteAir() && (srcState == null || srcState.isAir())) {
+            return false;
+        }
+        if (pasteSpec.keepExisting() && !inClearedSource) {
+            BlockState existing = beforeVolume.get(lx, ly, lz);
+            return existing == null || existing.isAir();
+        }
+        return true;
+    }
+
+    private static void recordCompatChange(
+            Map<Long, ModCompatBridge.CellChange> sink,
+            BlockPos pos,
+            BlockState oldState,
+            BlockState newState,
+            CompoundTag placedTag) {
+        long key = pos.asLong();
+        ModCompatBridge.CellChange prev = sink.get(key);
+        BlockState initialOld = prev != null ? prev.oldState() : oldState;
+        CompoundTag tagCopy = placedTag != null ? placedTag.copy() : null;
+        sink.put(key, new ModCompatBridge.CellChange(pos.immutable(), initialOld, newState, tagCopy));
     }
 
     private void preparePhaseBShell() {
@@ -805,6 +848,10 @@ public final class WorldEditJob {
         boolean[] slicedOut = {false};
 
         EditorTransactionContext.runPhaseB(() -> {
+            if (!phaseBCompatPublished) {
+                phaseBCompatPublished = true;
+                publishCompatAndModdedLifecycle(compatChanges.values());
+            }
             while (cursor < total) {
                 if (cursor < lifecycleCount) {
                     awakenInteriorPosition(lifecyclePositions.get(cursor));
@@ -824,6 +871,49 @@ public final class WorldEditJob {
         }
         phase = Phase.DONE;
         return true;
+    }
+
+    private void publishCompatAndModdedLifecycle(java.util.Collection<ModCompatBridge.CellChange> changes) {
+        if (changes == null || changes.isEmpty()) {
+            return;
+        }
+        // Step 1: Atomically notify external mod bridges (e.g. NTM BulkAction open+close synchronously).
+        ModCompatRegistry.publishChanges(level, changes);
+
+        // Step 2: Run standard MC lifecycle hooks for non-bridge-owned modded blocks (e.g. pipes/cables).
+        for (ModCompatBridge.CellChange change : changes) {
+            BlockState oldState = change.oldState();
+            BlockState newState = change.newState();
+            if (ModCompatRegistry.owns(oldState) || ModCompatRegistry.owns(newState)) {
+                continue;
+            }
+            if (BlockWriteClassifier.isModdedBlock(oldState)
+                    && !oldState.is(newState.getBlock())
+                    && !BlockWriteClassifier.isPhysicsFragile(oldState)) {
+                try {
+                    oldState.affectNeighborsAfterRemoval(level, change.pos(), false);
+                } catch (Throwable t) {
+                    LOGGER.warn("affectNeighborsAfterRemoval failed for {} at {}: {}",
+                            oldState, change.pos(), t.toString());
+                }
+            }
+        }
+        for (ModCompatBridge.CellChange change : changes) {
+            BlockState oldState = change.oldState();
+            BlockState newState = change.newState();
+            if (ModCompatRegistry.owns(oldState) || ModCompatRegistry.owns(newState)) {
+                continue;
+            }
+            if (BlockWriteClassifier.isModdedBlock(newState)
+                    && !BlockWriteClassifier.isPhysicsFragile(newState)) {
+                try {
+                    newState.onPlace(level, change.pos(), Blocks.AIR.defaultBlockState(), false);
+                } catch (Throwable t) {
+                    LOGGER.warn("onPlace failed for {} at {}: {}",
+                            newState, change.pos(), t.toString());
+                }
+            }
+        }
     }
 
     private void awakenInteriorPosition(BlockPos pos) {
@@ -847,7 +937,8 @@ public final class WorldEditJob {
                 LevelChunk chunk = getLoadedChunk(level.getChunkSource(), pos.getX() >> 4, pos.getZ() >> 4);
                 chunk.setBlockState(pos, shaped, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
                 state = shaped;
-                if (replayRecord == null && afterVolume != null) {
+                if (replayRecord == null && afterVolume != null
+                        && box.contains(pos.getX(), pos.getY(), pos.getZ())) {
                     afterVolume.set(pos.getX() - box.minX(), pos.getY() - box.minY(), pos.getZ() - box.minZ(), shaped);
                 }
             }
@@ -931,23 +1022,31 @@ public final class WorldEditJob {
             releaseTickets();
             return;
         }
+        Map<Long, ModCompatBridge.CellChange> rollbackChanges = new LinkedHashMap<>();
         try {
             EditorTransactionContext.runSilent(() -> {
                 ServerChunkCache chunkSource = level.getChunkSource();
                 var registries = level.registryAccess();
                 int limit = Math.min(cursor, writeOrder.size());
                 for (int i = limit - 1; i >= 0; i--) {
-                    writeSnapshotCell(chunkSource, registries, writeOrder.get(i), box, beforeVolume, false);
+                    writeSnapshotCell(
+                            chunkSource, registries, writeOrder.get(i),
+                            box, beforeVolume, false, rollbackChanges);
                 }
                 if (clearSourceBox != null && sourceBeforeVolume != null) {
                     int srcLimit = Math.min(sourceCursor, sourceWriteOrder.size());
                     for (int i = srcLimit - 1; i >= 0; i--) {
                         writeSnapshotCell(
                                 chunkSource, registries, sourceWriteOrder.get(i),
-                                clearSourceBox, sourceBeforeVolume, false);
+                                clearSourceBox, sourceBeforeVolume, false, rollbackChanges);
                     }
                 }
             });
+            if (!rollbackChanges.isEmpty()) {
+                EditorTransactionContext.runPhaseB(() -> publishCompatAndModdedLifecycle(rollbackChanges.values()));
+            }
+        } catch (Throwable rollbackEx) {
+            LOGGER.warn("Rollback compat publication failed: {}", rollbackEx.toString());
         } finally {
             releaseTickets();
         }

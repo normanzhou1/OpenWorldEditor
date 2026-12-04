@@ -1,0 +1,85 @@
+package com.norman.openworldeditor.engine.world.compat;
+
+import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
+import com.norman.openworldeditor.engine.core.selection.BlockBox;
+import com.norman.openworldeditor.engine.core.volume.HorizontalTransform;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+
+import java.util.Collection;
+import java.util.Optional;
+
+/**
+ * Pluggable runtime compatibility bridge for external mods whose blocks maintain auxiliary world
+ * indices, graph networks, or multi-block structures outside vanilla {@code BlockEntity} NBT.
+ */
+public interface ModCompatBridge {
+
+    /** Recorded world mutation for one cell inside a single 2PC transaction. */
+    record CellChange(
+            BlockPos pos,
+            BlockState oldState,
+            BlockState newState,
+            CompoundTag placedTag) {
+    }
+
+    /** Stable identifier for diagnostics (e.g. {@code "hbm"}). */
+    String id();
+
+    /** True if the target mod and its bulk integration entry points are loaded at runtime. */
+    boolean isAvailable();
+
+    /** True if this bridge manages specialized placement/teardown semantics for {@code state}. */
+    boolean owns(BlockState state);
+
+    /** True if {@code state} participates in this mod's network/multiblock/auxiliary graphs. */
+    boolean isRelevant(BlockState state);
+
+    /**
+     * True if {@code tag} contains compat metadata handled by this bridge. Implementations may
+     * return {@code true} even when {@link #isAvailable()} is {@code false} so blueprint codecs
+     * can preserve foreign metadata cleanly.
+     */
+    boolean hasCompatData(CompoundTag tag);
+
+    /** Captures block-entity and auxiliary mod data for {@code pos}, or {@code null} if none. */
+    CompoundTag captureBlockData(
+            ServerLevel level,
+            BlockPos pos,
+            BlockState state,
+            LevelChunk chunk,
+            HolderLookup.Provider registries,
+            CopyStrategy strategy);
+
+    /** Applies mod-specific {@link CopyStrategy} sanitization (e.g. clearing internal buffers). */
+    default CompoundTag sanitizeBlockData(
+            CompoundTag tag,
+            BlockState state,
+            HolderLookup.Provider registries,
+            CopyStrategy strategy) {
+        return tag;
+    }
+
+    /** Transforms relative compat offsets/facings/links inside {@code tag} under {@code tx}. */
+    default CompoundTag transformBlockData(
+            CompoundTag tag,
+            BlockState state,
+            HorizontalTransform tx) {
+        return tag;
+    }
+
+    /** Optional refusal message if {@code targetState} cannot be safely bulk-filled in {@code box}. */
+    default Optional<String> validateFillTarget(BlockState targetState, BlockBox box) {
+        return Optional.empty();
+    }
+
+    /**
+     * Atomically publishes/retires compat state on the server thread after Phase A silent block
+     * writes complete (and during rollback/undo restoration).
+     */
+    void publishChanges(ServerLevel level, Collection<CellChange> changes);
+}

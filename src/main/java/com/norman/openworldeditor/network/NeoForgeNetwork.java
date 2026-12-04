@@ -17,6 +17,7 @@ import com.norman.openworldeditor.engine.world.EditTaskScheduler;
 import com.norman.openworldeditor.engine.world.ServerClipboardStore;
 import com.norman.openworldeditor.engine.world.ServerHistoryStore;
 import com.norman.openworldeditor.engine.world.WorldEditJob;
+import com.norman.openworldeditor.engine.world.compat.ModCompatRegistry;
 import com.norman.openworldeditor.network.protocol.BlockEditResultPayload;
 import com.norman.openworldeditor.network.protocol.ClearSelectionPayload;
 import com.norman.openworldeditor.network.protocol.ClientEditorState;
@@ -356,6 +357,12 @@ public final class NeoForgeNetwork {
 
         ServerEditorSessions.touch(player.getUUID(), server.getTickCount());
         BlockState targetState = resolved.get();
+        Optional<String> compatRefusal = ModCompatRegistry.validateFillTarget(targetState, box);
+        if (compatRefusal.isPresent()) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, compatRefusal.get()));
+            return;
+        }
         String blockName = targetState.getBlock().getName().getString();
         String summary = String.format("填充 %d×%d×%d %s",
                 box.sizeX(), box.sizeY(), box.sizeZ(), blockName);
@@ -565,8 +572,16 @@ public final class NeoForgeNetwork {
                 ? CopyStrategy.FULL_DATA
                 : CopyStrategy.SMART_COPY;
 
-        PalettedVolume<BlockState, CompoundTag> transformed =
-                BlockStateTransformHelper.transformVolume(entry.volume(), tx, strategy);
+        PalettedVolume<BlockState, CompoundTag> transformed;
+        try {
+            transformed = BlockStateTransformHelper.transformVolume(
+                    entry.volume(), tx, strategy, player.level().registryAccess());
+        } catch (RuntimeException e) {
+            LOGGER.warn("Clipboard transform failed for {}: {}", player.getUUID(), e.getMessage());
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, "变换蓝图失败: " + e.getMessage()));
+            return;
+        }
         String summary = (moving ? "移动 " : "粘贴 ")
                 + String.format("%d×%d×%d (%s)", destSizeX, destSizeY, destSizeZ, tx.describe());
         ServerEditorSessions.touch(player.getUUID(), server.getTickCount());

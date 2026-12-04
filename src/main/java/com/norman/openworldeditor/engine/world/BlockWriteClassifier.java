@@ -24,6 +24,9 @@ import net.minecraft.world.level.block.VineBlock;
 import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.WallTorchBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
+
+import java.util.Set;
 
 /**
  * Classifies blocks for the Dual-Path 2PC engine (Fast Path vs. Controlled Lifecycle Path) and
@@ -31,7 +34,19 @@ import net.minecraft.world.level.block.state.BlockState;
  */
 public final class BlockWriteClassifier {
 
+    private static final Set<String> DIRECTIONAL_PROP_NAMES =
+            Set.of("north", "south", "east", "west", "up", "down");
+
     private BlockWriteClassifier() {
+    }
+
+    /** True if {@code state} belongs to any non-vanilla namespace. */
+    public static boolean isModdedBlock(BlockState state) {
+        if (state == null || state.isAir()) {
+            return false;
+        }
+        String namespace = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getNamespace();
+        return !"minecraft".equals(namespace);
     }
 
     /**
@@ -39,21 +54,20 @@ public final class BlockWriteClassifier {
      * (block entities, entity blocks, connecting blocks, or third-party modded blocks).
      */
     public static boolean isLifecycleBlock(BlockState state) {
-        if (state.isAir()) {
+        if (state == null || state.isAir()) {
             return false;
         }
         Block block = state.getBlock();
         if (state.hasBlockEntity() || block instanceof EntityBlock || isConnectingBlock(state)) {
             return true;
         }
-        String namespace = BuiltInRegistries.BLOCK.getKey(block).getNamespace();
-        return !"minecraft".equals(namespace);
+        return isModdedBlock(state);
     }
 
     /** True for blocks whose visual shape depends on neighboring blocks (wires, fences, pipes, etc.). */
     public static boolean isConnectingBlock(BlockState state) {
         Block block = state.getBlock();
-        return block instanceof CrossCollisionBlock
+        if (block instanceof CrossCollisionBlock
                 || block instanceof WallBlock
                 || block instanceof RedStoneWireBlock
                 || block instanceof DiodeBlock
@@ -62,7 +76,23 @@ public final class BlockWriteClassifier {
                 || block instanceof BedBlock
                 || block instanceof ChestBlock
                 || block instanceof StairBlock
-                || block instanceof PipeBlock;
+                || block instanceof PipeBlock) {
+            return true;
+        }
+        return isModdedBlock(state) && hasDirectionalConnectionProperties(state);
+    }
+
+    private static boolean hasDirectionalConnectionProperties(BlockState state) {
+        int hits = 0;
+        for (Property<?> prop : state.getProperties()) {
+            if (DIRECTIONAL_PROP_NAMES.contains(prop.getName())) {
+                hits++;
+                if (hits >= 2) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

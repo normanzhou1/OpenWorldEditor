@@ -33,6 +33,14 @@ repositories {
         // LDLib2 (the in-game editor framework used by the editor UI spike)
         url = "https://maven.firstdark.dev/snapshots"
     }
+    maven {
+        name = "Warfactory"
+        url = "https://repo.warfactory.co/releases"
+        content {
+            includeGroup("com.hbm")
+            includeGroup("dev.engine_room")
+        }
+    }
 }
 
 base {
@@ -121,9 +129,14 @@ configurations {
 }
 
 dependencies {
-    // LDLib2: the in-game editor framework the editor UI is going to be built on (LGPL-3.0, separate
-    // mod, ran as a dependency — see project-memory/spec/notes-ldlib2-editor-framework.md).
+    // LDLib2 (LGPL-3.0)
     implementation "com.lowdragmc.ldlib2:ldlib2-neoforge-${project.minecraft_version}:${project.ldlib2_version}"
+
+    // Optional NTM NEXT runtime for dev verification runs; never exposed on compileClasspath.
+    if (findProperty('enable_ntm_runtime')?.toString()?.toBoolean()) {
+        localRuntime "com.hbm:ntm-next-neoforge:${project.ntm_next_version}"
+        localRuntime "dev.engine_room:crankshaft-neoforge:${project.crankshaft_version}"
+    }
     // Example optional mod dependency with JEI
     // The JEI API is declared for compile time use, while the full JEI artifact is used at runtime
     // compileOnly "mezz.jei:jei-${mc_version}-common-api:${jei_version}"
