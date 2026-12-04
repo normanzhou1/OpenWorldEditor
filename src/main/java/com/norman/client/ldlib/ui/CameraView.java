@@ -19,6 +19,7 @@ import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
 import com.norman.openworldeditor.engine.core.blueprint.BomCalculator;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
+import com.norman.openworldeditor.engine.world.compat.ModCompatRegistry;
 import com.norman.openworldeditor.network.protocol.ClientSelectionState;
 import com.norman.openworldeditor.network.protocol.SelectionStatePayload;
 import dev.vfyjxf.taffy.style.AlignItems;
@@ -96,7 +97,7 @@ public class CameraView extends View {
     private BlockBox shownDragBox;
     private boolean shownLocked;
     private boolean shownDatumVisible;
-    private BlockState shownPaletteBlock;
+    private ClientBlockPalette.PaletteEntry shownPaletteEntry;
     private boolean shownEyedropperArmed;
     private int shownHistoryVersion = -1;
     private int shownBlueprintVersion = -1;
@@ -551,17 +552,17 @@ public class CameraView extends View {
     }
 
     private void syncBlockPalette(boolean force) {
-        BlockState selected = ClientBlockPalette.selected();
+        ClientBlockPalette.PaletteEntry selected = ClientBlockPalette.selectedEntry();
         boolean armed = ClientBlockPalette.isEyedropperArmed();
-        if (!force && selected == shownPaletteBlock && armed == shownEyedropperArmed) {
+        if (!force && selected.equals(shownPaletteEntry) && armed == shownEyedropperArmed) {
             return;
         }
-        shownPaletteBlock = selected;
+        shownPaletteEntry = selected;
         shownEyedropperArmed = armed;
 
-        Block block = selected.getBlock();
-        blockPreviewIcon.style(style -> style.backgroundTexture(BlockPickerDialog.iconForBlock(block)));
-        blockPreviewName.setText(block.getName());
+        Block block = selected.state().getBlock();
+        blockPreviewIcon.style(style -> style.backgroundTexture(BlockPickerDialog.iconForEntry(selected)));
+        blockPreviewName.setText(ModCompatRegistry.formatPaletteLabel(selected.state(), selected.compatTag()));
         blockPreviewId.setText(Component.literal(BuiltInRegistries.BLOCK.getKey(block).toString()));
 
         eyedropperButton.setText(Component.literal(armed ? "点击世界采样..." : "取色器 (Q)"));
@@ -571,26 +572,27 @@ public class CameraView extends View {
                 .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
 
         recentBlocksRow.clearAllChildren();
-        List<BlockState> recent = ClientBlockPalette.recent();
+        List<ClientBlockPalette.PaletteEntry> recent = ClientBlockPalette.recentEntries();
         int count = Math.min(6, recent.size());
         for (int i = 0; i < count; i++) {
-            BlockState state = recent.get(i);
+            ClientBlockPalette.PaletteEntry entry = recent.get(i);
             var slot = new Button();
             slot.noText();
             slot.setFocusable(false);
             slot.layout(layout -> layout.width(16).height(16).paddingAll(1));
-            boolean isCurrent = state == selected;
+            boolean isCurrent = entry.equals(selected);
             slot.buttonStyle(style -> style
                     .baseTexture(AxiomTheme.fill(isCurrent ? AxiomTheme.ACCENT : AxiomTheme.CELL))
                     .hoverTexture(AxiomTheme.fill(AxiomTheme.HEADER))
                     .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
             var icon = new UIElement();
             icon.layout(layout -> layout.widthPercent(100).heightPercent(100));
-            icon.style(style -> style.backgroundTexture(BlockPickerDialog.iconForBlock(state.getBlock())));
+            icon.style(style -> style.backgroundTexture(BlockPickerDialog.iconForEntry(entry)));
             slot.addChildren(icon);
-            slot.style(style -> style.tooltips(state.getBlock().getName()));
+            slot.style(style -> style.tooltips(
+                    ModCompatRegistry.formatPaletteLabel(entry.state(), entry.compatTag())));
             slot.setOnClick(e -> {
-                ClientBlockPalette.select(state);
+                ClientBlockPalette.select(entry);
                 syncBlockPalette(true);
             });
             recentBlocksRow.addChildren(slot);

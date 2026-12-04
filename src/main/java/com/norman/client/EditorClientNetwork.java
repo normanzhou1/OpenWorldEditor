@@ -95,10 +95,15 @@ public final class EditorClientNetwork {
 
     /** Requests a 2PC fill of the server-side active selection with {@code stateId}. */
     public static void sendFillSelection(BlockStateId stateId) {
+        sendFillSelection(stateId, null);
+    }
+
+    /** Requests a 2PC fill of the server-side active selection with optional encoded compat NBT. */
+    public static void sendFillSelection(BlockStateId stateId, byte[] compatData) {
         if (Minecraft.getInstance().getConnection() == null) {
             return;
         }
-        ClientPacketDistributor.sendToServer(new FillSelectionPayload(stateId));
+        ClientPacketDistributor.sendToServer(new FillSelectionPayload(stateId, compatData));
     }
 
     /** Requests a 2PC datum-plane foundation planarize transaction on the server. */

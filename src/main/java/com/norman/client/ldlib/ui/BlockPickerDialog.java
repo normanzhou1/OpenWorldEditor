@@ -16,6 +16,7 @@ import com.lowdragmc.lowdraglib2.gui.ui.elements.ScrollerView;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.TextField;
 import com.norman.client.ldlib.LdlibImeBridge;
 import com.norman.client.tool.ClientBlockPalette;
+import com.norman.openworldeditor.engine.world.compat.ModCompatRegistry;
 import dev.vfyjxf.taffy.style.AlignItems;
 import dev.vfyjxf.taffy.style.FlexDirection;
 import dev.vfyjxf.taffy.style.TaffyDimension;
@@ -43,6 +44,18 @@ public final class BlockPickerDialog {
     private static final int MAX_RESULTS = 120;
 
     private BlockPickerDialog() {
+    }
+
+    /** Texture representation of {@code entry}, honoring mod compat icons (e.g. stamped pipes). */
+    public static IGuiTexture iconForEntry(ClientBlockPalette.PaletteEntry entry) {
+        if (entry == null) {
+            return AxiomTheme.fill(0xFF1A1E24);
+        }
+        ItemStack compatStack = ModCompatRegistry.formatPaletteIcon(entry.state(), entry.compatTag());
+        if (!compatStack.isEmpty()) {
+            return new ItemStackTexture(compatStack);
+        }
+        return iconForBlock(entry.state().getBlock());
     }
 
     /** Texture representation of {@code state}'s block item, or a labeled flat badge for air/fluids. */
@@ -88,15 +101,15 @@ public final class BlockPickerDialog {
                 .alignItems(AlignItems.CENTER)
                 .gapAll(2));
         quickBar.addChildren(AxiomTheme.label(Component.literal("常用:"), AxiomTheme.TEXT_MUTED, 8.0f));
-        List<BlockState> quickStates = new ArrayList<>();
-        quickStates.add(Blocks.AIR.defaultBlockState());
-        for (BlockState recent : ClientBlockPalette.recent()) {
-            if (!recent.isAir() && quickStates.size() < 7) {
-                quickStates.add(recent);
+        List<ClientBlockPalette.PaletteEntry> quickEntries = new ArrayList<>();
+        quickEntries.add(new ClientBlockPalette.PaletteEntry(Blocks.AIR.defaultBlockState(), null));
+        for (ClientBlockPalette.PaletteEntry recent : ClientBlockPalette.recentEntries()) {
+            if (!recent.state().isAir() && quickEntries.size() < 7) {
+                quickEntries.add(recent);
             }
         }
-        for (BlockState qs : quickStates) {
-            quickBar.addChildren(quickSlot(qs, dialog, modularUI, onSelected));
+        for (ClientBlockPalette.PaletteEntry qe : quickEntries) {
+            quickBar.addChildren(quickSlot(qe, dialog, modularUI, onSelected));
         }
 
         var list = new ScrollerView();
@@ -134,7 +147,10 @@ public final class BlockPickerDialog {
     }
 
     private static UIElement quickSlot(
-            BlockState state, Dialog dialog, ModularUI modularUI, Runnable onSelected) {
+            ClientBlockPalette.PaletteEntry entry,
+            Dialog dialog,
+            ModularUI modularUI,
+            Runnable onSelected) {
         var btn = new Button();
         btn.noText();
         btn.setFocusable(false);
@@ -145,11 +161,12 @@ public final class BlockPickerDialog {
                 .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
         var icon = new UIElement();
         icon.layout(layout -> layout.widthPercent(100).heightPercent(100));
-        icon.style(style -> style.backgroundTexture(iconForBlock(state.getBlock())));
+        icon.style(style -> style.backgroundTexture(iconForEntry(entry)));
         btn.addChildren(icon);
-        btn.style(style -> style.tooltips(state.getBlock().getName()));
+        btn.style(style -> style.tooltips(
+                ModCompatRegistry.formatPaletteLabel(entry.state(), entry.compatTag())));
         btn.setOnClick(e -> {
-            ClientBlockPalette.select(state);
+            ClientBlockPalette.select(entry);
             if (onSelected != null) {
                 onSelected.run();
             }

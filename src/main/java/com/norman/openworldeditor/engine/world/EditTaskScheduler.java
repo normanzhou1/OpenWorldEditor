@@ -61,7 +61,20 @@ public final class EditTaskScheduler {
             BlockState targetState,
             String summary,
             WorldEditJob.CompletionListener listener) {
-        WorldEditJob job = WorldEditJob.forFill(context, level, box, targetState, summary, listener);
+        enqueueFill(context, level, box, targetState, null, summary, listener);
+    }
+
+    /** Enqueues a selection fill transaction with optional per-cell compat NBT data. */
+    public static void enqueueFill(
+            ExecutionContext context,
+            ServerLevel level,
+            BlockBox box,
+            BlockState targetState,
+            CompoundTag fillCompatTag,
+            String summary,
+            WorldEditJob.CompletionListener listener) {
+        WorldEditJob job = WorldEditJob.forFill(
+                context, level, box, targetState, fillCompatTag, summary, listener);
         enqueue(context.playerId(), job);
     }
 

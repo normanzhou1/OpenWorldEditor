@@ -14,6 +14,7 @@ import com.norman.openworldeditor.engine.world.BlockEditRecord;
 import com.norman.openworldeditor.engine.world.BlockStateCodecHelper;
 import com.norman.openworldeditor.engine.world.BlockStateTransformHelper;
 import com.norman.openworldeditor.engine.world.EditTaskScheduler;
+import com.norman.openworldeditor.engine.world.NbtSanitizer;
 import com.norman.openworldeditor.engine.world.ServerClipboardStore;
 import com.norman.openworldeditor.engine.world.ServerHistoryStore;
 import com.norman.openworldeditor.engine.world.WorldEditJob;
@@ -363,13 +364,22 @@ public final class NeoForgeNetwork {
                     0L, false, false, 0, 0L, compatRefusal.get()));
             return;
         }
-        String blockName = targetState.getBlock().getName().getString();
+        CompoundTag rawCompat = null;
+        if (payload.compatData().length > 0) {
+            try {
+                rawCompat = NbtSanitizer.decodeTag(payload.compatData());
+            } catch (RuntimeException ex) {
+                LOGGER.warn("Ignoring malformed fill compat data from {}: {}", player.getUUID(), ex.getMessage());
+            }
+        }
+        CompoundTag fillCompatTag = ModCompatRegistry.sanitizeFillCompatTag(targetState, rawCompat);
+        String blockName = ModCompatRegistry.formatPaletteLabel(targetState, fillCompatTag).getString();
         String summary = String.format("填充 %d×%d×%d %s",
                 box.sizeX(), box.sizeY(), box.sizeZ(), blockName);
         ExecutionContext execCtx = ExecutionContext.creative(player.getUUID());
         ServerLevel level = player.level();
 
-        EditTaskScheduler.enqueueFill(execCtx, level, box, targetState, summary,
+        EditTaskScheduler.enqueueFill(execCtx, level, box, targetState, fillCompatTag, summary,
                 (success, txId, affected, approxBytes, message) ->
                         PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
                                 txId, success, false, affected, approxBytes, message)));

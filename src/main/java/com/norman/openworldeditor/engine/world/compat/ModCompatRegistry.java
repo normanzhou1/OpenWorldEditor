@@ -7,7 +7,10 @@ import com.norman.openworldeditor.engine.world.NbtSanitizer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -148,6 +151,63 @@ public final class ModCompatRegistry {
             }
         }
         return Optional.empty();
+    }
+
+    public static CompoundTag captureClientFillData(Level level, BlockPos pos, BlockState state) {
+        if (level == null || pos == null || state == null || state.isAir()) {
+            return null;
+        }
+        for (ModCompatBridge bridge : BRIDGES) {
+            if (bridge.isAvailable()) {
+                CompoundTag captured = bridge.captureClientFillData(level, pos, state);
+                if (captured != null) {
+                    return captured;
+                }
+            }
+        }
+        return null;
+    }
+
+    public static Component formatPaletteLabel(BlockState state, CompoundTag compatTag) {
+        if (state == null) {
+            return Component.empty();
+        }
+        for (ModCompatBridge bridge : BRIDGES) {
+            if (bridge.isAvailable()) {
+                Component formatted = bridge.formatPaletteLabel(state, compatTag);
+                if (formatted != null) {
+                    return formatted;
+                }
+            }
+        }
+        return state.getBlock().getName();
+    }
+
+    public static ItemStack formatPaletteIcon(BlockState state, CompoundTag compatTag) {
+        if (state == null || state.isAir()) {
+            return ItemStack.EMPTY;
+        }
+        for (ModCompatBridge bridge : BRIDGES) {
+            if (bridge.isAvailable()) {
+                ItemStack icon = bridge.formatPaletteIcon(state, compatTag);
+                if (icon != null && !icon.isEmpty()) {
+                    return icon;
+                }
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    public static CompoundTag sanitizeFillCompatTag(BlockState targetState, CompoundTag rawCompatTag) {
+        if (targetState == null || targetState.isAir()) {
+            return null;
+        }
+        for (ModCompatBridge bridge : BRIDGES) {
+            if (bridge.isAvailable() && bridge.owns(targetState)) {
+                return bridge.sanitizeFillCompatTag(targetState, rawCompatTag);
+            }
+        }
+        return null;
     }
 
     public static void publishChanges(ServerLevel level, Collection<ModCompatBridge.CellChange> changes) {

@@ -14,7 +14,7 @@ import net.minecraft.resources.Identifier;
 public final class EditorProtocol {
 
     /** Bumped whenever the payload set or any field layout changes. */
-    public static final int VERSION = 8;
+    public static final int VERSION = 9;
 
     public static final Identifier ENTER_EDITOR =
             Identifier.fromNamespaceAndPath("openworldeditor", "enter_editor");

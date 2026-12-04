@@ -10,16 +10,25 @@ import java.util.Objects;
 import java.util.TreeMap;
 
 /**
- * Client → server: fill the active selection box with {@link #stateId()}.
+ * Client → server: fill the active selection box with {@link #stateId()} and optional compat data.
  */
-public record FillSelectionPayload(BlockStateId stateId) implements CustomPacketPayload {
+public record FillSelectionPayload(BlockStateId stateId, byte[] compatData) implements CustomPacketPayload {
 
     public static final int MAX_ID_LENGTH = 128;
     public static final int MAX_PROPERTIES = 64;
     public static final int MAX_PROP_STRING_LENGTH = 64;
+    public static final int MAX_COMPAT_BYTES = 4096;
+
+    public FillSelectionPayload(BlockStateId stateId) {
+        this(stateId, new byte[0]);
+    }
 
     public FillSelectionPayload {
         Objects.requireNonNull(stateId, "stateId");
+        compatData = compatData == null ? new byte[0] : compatData.clone();
+        if (compatData.length > MAX_COMPAT_BYTES) {
+            throw new IllegalArgumentException("compatData too large: " + compatData.length);
+        }
         if (stateId.id().length() > MAX_ID_LENGTH) {
             throw new IllegalArgumentException("block id too long: " + stateId.id().length());
         }
@@ -44,6 +53,7 @@ public record FillSelectionPayload(BlockStateId stateId) implements CustomPacket
                     buffer.writeUtf(e.getKey(), MAX_PROP_STRING_LENGTH);
                     buffer.writeUtf(e.getValue(), MAX_PROP_STRING_LENGTH);
                 }
+                buffer.writeByteArray(payload.compatData());
             },
             buffer -> {
                 String blockId = buffer.readUtf(MAX_ID_LENGTH);
@@ -54,7 +64,8 @@ public record FillSelectionPayload(BlockStateId stateId) implements CustomPacket
                     String v = buffer.readUtf(MAX_PROP_STRING_LENGTH);
                     props.put(k, v);
                 }
-                return new FillSelectionPayload(BlockStateId.of(blockId, props));
+                byte[] compatData = buffer.readByteArray(MAX_COMPAT_BYTES);
+                return new FillSelectionPayload(BlockStateId.of(blockId, props), compatData);
             });
 
     @Override

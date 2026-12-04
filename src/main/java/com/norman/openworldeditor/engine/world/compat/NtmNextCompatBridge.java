@@ -7,13 +7,21 @@ import com.norman.openworldeditor.engine.world.BlockStateTransformHelper;
 import com.norman.openworldeditor.engine.world.NbtSanitizer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelReader;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.Fluids;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -32,6 +40,7 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("openworldeditor");
     public static final String BULK_KEY = "hbm_bulk";
+    private static final CompoundTag FOLDED_CELL_GUARD_TAG = createFoldedCellGuardTag();
     public static final NtmNextCompatBridge INSTANCE = new NtmNextCompatBridge();
 
     private final boolean available;
@@ -46,6 +55,15 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
     private final MethodHandle bulkTransformOf;
     private final Class<?> multiblockCoreClass;
     private final Class<?> multiblockCellClass;
+    private final MethodHandle multiblockCoreIsCellState;
+    private final Class<?> fluidDuctClass;
+    private final Class<?> fluidPipeClass;
+    private final Class<?> fluidPipeItemClass;
+    private final MethodHandle fluidDuctRetypable;
+    private final MethodHandle fluidPipeFluidAt;
+    private final MethodHandle fluidPipeRetypeNode;
+    private final MethodHandle fluidPipeItemOf;
+    private final MethodHandle ntmFluidDisplayName;
 
     private NtmNextCompatBridge() {
         boolean ok = false;
@@ -60,6 +78,15 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
         MethodHandle mTransformOf = null;
         Class<?> cCore = null;
         Class<?> cCell = null;
+        MethodHandle mCoreIsCellState = null;
+        Class<?> cFluidDuct = null;
+        Class<?> cFluidPipe = null;
+        Class<?> cFluidPipeItem = null;
+        MethodHandle mDuctRetypable = null;
+        MethodHandle mPipeFluidAt = null;
+        MethodHandle mPipeRetypeNode = null;
+        MethodHandle mPipeItemOf = null;
+        MethodHandle mFluidDisplayName = null;
 
         try {
             ClassLoader cl = NtmNextCompatBridge.class.getClassLoader();
@@ -68,6 +95,10 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
             Class<?> cBulkTransform = Class.forName("com.hbm.world.bulk.BulkTransform", false, cl);
             cCore = Class.forName("com.hbm.blocks.multiblock.MultiblockCoreBlock", false, cl);
             cCell = Class.forName("com.hbm.blocks.multiblock.MultiblockCellBlock", false, cl);
+            cFluidDuct = Class.forName("com.hbm.blocks.network.FluidDuctBlock", false, cl);
+            cFluidPipe = Class.forName("com.hbm.blocks.network.FluidPipeBlock", false, cl);
+            cFluidPipeItem = Class.forName("com.hbm.blocks.network.FluidPipeBlockItem", false, cl);
+            Class<?> cFluidProps = Class.forName("com.hbm.inventory.fluid.NTMFluidProperties", false, cl);
 
             MethodHandles.Lookup lookup = MethodHandles.publicLookup();
             mBegin = lookup.findStatic(cBulkAction, "begin",
@@ -91,6 +122,19 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
             mTransformOf = lookup.findStatic(cBulkTransform, "of",
                     MethodType.methodType(cBulkTransform, Mirror.class, Mirror.class, Rotation.class));
 
+            mCoreIsCellState = lookup.findVirtual(cCore, "isCellState",
+                    MethodType.methodType(boolean.class, BlockState.class));
+            mDuctRetypable = lookup.findVirtual(cFluidDuct, "retypable",
+                    MethodType.methodType(boolean.class));
+            mPipeFluidAt = lookup.findStatic(cFluidPipe, "pipeFluidAt",
+                    MethodType.methodType(Fluid.class, LevelReader.class, BlockPos.class));
+            mPipeRetypeNode = lookup.findStatic(cFluidPipe, "retypeNode",
+                    MethodType.methodType(boolean.class, ServerLevel.class, long.class, Fluid.class));
+            mPipeItemOf = lookup.findVirtual(cFluidPipeItem, "of",
+                    MethodType.methodType(ItemStack.class, Fluid.class));
+            mFluidDisplayName = lookup.findStatic(cFluidProps, "getDisplayName",
+                    MethodType.methodType(Component.class, Fluid.class));
+
             ok = AutoCloseable.class.isAssignableFrom(cBulkAction);
             if (ok) {
                 LOGGER.info("NTM NEXT bulk compatibility bridge activated");
@@ -113,6 +157,23 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
         this.bulkTransformOf = mTransformOf;
         this.multiblockCoreClass = cCore;
         this.multiblockCellClass = cCell;
+        this.multiblockCoreIsCellState = mCoreIsCellState;
+        this.fluidDuctClass = cFluidDuct;
+        this.fluidPipeClass = cFluidPipe;
+        this.fluidPipeItemClass = cFluidPipeItem;
+        this.fluidDuctRetypable = mDuctRetypable;
+        this.fluidPipeFluidAt = mPipeFluidAt;
+        this.fluidPipeRetypeNode = mPipeRetypeNode;
+        this.fluidPipeItemOf = mPipeItemOf;
+        this.ntmFluidDisplayName = mFluidDisplayName;
+    }
+
+    private static CompoundTag createFoldedCellGuardTag() {
+        CompoundTag tag = new CompoundTag();
+        CompoundTag data = new CompoundTag();
+        data.putLongArray("cells", new long[0]);
+        tag.put(BULK_KEY, data);
+        return tag;
     }
 
     @Override
@@ -243,6 +304,68 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
     }
 
     @Override
+    public CompoundTag captureClientFillData(Level level, BlockPos pos, BlockState state) {
+        if (!isRetypableFluidDuct(state) || level == null || pos == null) {
+            return null;
+        }
+        try {
+            Fluid fluid = (Fluid) fluidPipeFluidAt.invoke(level, pos);
+            return buildFluidBulkTag(state.getBlock(), fluid != null ? fluid : Fluids.EMPTY);
+        } catch (Throwable t) {
+            LOGGER.warn("FluidPipeBlock.pipeFluidAt failed at {}: {}", pos, t.toString());
+            return null;
+        }
+    }
+
+    @Override
+    public CompoundTag sanitizeFillCompatTag(BlockState targetState, CompoundTag rawCompatTag) {
+        if (!isRetypableFluidDuct(targetState)) {
+            return null;
+        }
+        Fluid fluid = extractFluidFromCompatTag(rawCompatTag);
+        return buildFluidBulkTag(targetState.getBlock(), fluid);
+    }
+
+    @Override
+    public Component formatPaletteLabel(BlockState state, CompoundTag compatTag) {
+        if (!isRetypableFluidDuct(state)) {
+            return null;
+        }
+        Fluid fluid = extractFluidFromCompatTag(compatTag);
+        if (fluid == Fluids.EMPTY) {
+            return state.getBlock().getName().copy().append(" [空]");
+        }
+        try {
+            Component fluidName = (Component) ntmFluidDisplayName.invoke(fluid);
+            return state.getBlock().getName().copy().append(" [").append(fluidName).append("]");
+        } catch (Throwable t) {
+            Identifier key = BuiltInRegistries.FLUID.getKey(fluid);
+            return state.getBlock().getName().copy().append(" [" + key + "]");
+        }
+    }
+
+    @Override
+    public ItemStack formatPaletteIcon(BlockState state, CompoundTag compatTag) {
+        if (!isRetypableFluidDuct(state)) {
+            return ItemStack.EMPTY;
+        }
+        Fluid fluid = extractFluidFromCompatTag(compatTag);
+        if (fluid == Fluids.EMPTY) {
+            return ItemStack.EMPTY;
+        }
+        var item = state.getBlock().asItem();
+        if (fluidPipeItemClass.isInstance(item)) {
+            try {
+                ItemStack stack = (ItemStack) fluidPipeItemOf.invoke(item, fluid);
+                return stack != null ? stack : ItemStack.EMPTY;
+            } catch (Throwable t) {
+                LOGGER.warn("FluidPipeBlockItem.of failed for {}: {}", fluid, t.toString());
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    @Override
     public void publishChanges(ServerLevel level, Collection<CellChange> changes) {
         if (!available || level == null || changes == null || changes.isEmpty()) {
             return;
@@ -273,14 +396,17 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
                     bulkActionRecord.invoke(level, change.pos(), change.oldState(), change.newState());
                 }
             }
-            // Pass 2: import bulk snapshots for newly placed NTM blocks carrying "hbm_bulk".
+            // Pass 2: import bulk snapshots for newly placed NTM blocks carrying "hbm_bulk", and
+            // shield folded non-BE MultiblockCore cells (e.g. RBMK PART=MIDDLE/TOP) from
+            // NTM's MultiblockCoreBlock.publishBulkCells calling reindexLoadedCells with null BE.
             for (CellChange change : changes) {
                 BlockState next = change.newState();
-                if (next != null
-                        && !next.isAir()
-                        && hasCompatData(change.placedTag())
-                        && owns(next)) {
-                    bulkActionImported.invoke(level, change.pos(), change.placedTag());
+                if (next != null && !next.isAir() && owns(next)) {
+                    if (hasCompatData(change.placedTag())) {
+                        bulkActionImported.invoke(level, change.pos(), change.placedTag());
+                    } else if (isFoldedCoreCell(next)) {
+                        bulkActionImported.invoke(level, change.pos(), FOLDED_CELL_GUARD_TAG);
+                    }
                 }
             }
         } catch (IllegalArgumentException iae) {
@@ -291,5 +417,73 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
             }
             throw new IllegalStateException("Failed to publish NTM bulk action: " + t.getMessage(), t);
         }
+
+        // Post-pass: retype non-FluidPipeBlock FluidDuctBlock subclasses (box/gauge/valve/anchor)
+        // whose BulkBindings may not include FluidPipeBlock.publishBulkFluid.
+        for (CellChange change : changes) {
+            BlockState next = change.newState();
+            if (next != null
+                    && !next.isAir()
+                    && hasCompatData(change.placedTag())
+                    && isRetypableFluidDuct(next)
+                    && !fluidPipeClass.isInstance(next.getBlock())) {
+                Fluid fluid = extractFluidFromCompatTag(change.placedTag());
+                try {
+                    fluidPipeRetypeNode.invoke(level, change.pos().asLong(), fluid);
+                } catch (Throwable t) {
+                    LOGGER.warn("FluidPipeBlock.retypeNode failed at {}: {}", change.pos(), t.toString());
+                }
+            }
+        }
+    }
+
+    private boolean isFoldedCoreCell(BlockState state) {
+        if (!available || state == null || state.isAir() || !multiblockCoreClass.isInstance(state.getBlock())) {
+            return false;
+        }
+        try {
+            return (boolean) multiblockCoreIsCellState.invoke(state.getBlock(), state);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean isRetypableFluidDuct(BlockState state) {
+        if (!available || state == null || state.isAir() || !fluidDuctClass.isInstance(state.getBlock())) {
+            return false;
+        }
+        try {
+            return (boolean) fluidDuctRetypable.invoke(state.getBlock());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static Fluid extractFluidFromCompatTag(CompoundTag compatTag) {
+        if (compatTag == null || !compatTag.contains(BULK_KEY)) {
+            return Fluids.EMPTY;
+        }
+        String fluidId = compatTag.getCompoundOrEmpty(BULK_KEY).getStringOr("fluid", "");
+        if (fluidId.isEmpty()) {
+            return Fluids.EMPTY;
+        }
+        Identifier id = Identifier.tryParse(fluidId);
+        if (id == null) {
+            return Fluids.EMPTY;
+        }
+        return BuiltInRegistries.FLUID.getOptional(id).orElse(Fluids.EMPTY);
+    }
+
+    private static CompoundTag buildFluidBulkTag(Block block, Fluid fluid) {
+        Fluid effective = fluid != null ? fluid : Fluids.EMPTY;
+        CompoundTag data = new CompoundTag();
+        data.putString("block", BuiltInRegistries.BLOCK.getKey(block).toString());
+        data.putString("fluid", BuiltInRegistries.FLUID.getKey(effective).toString());
+        data.putBoolean("entity", false);
+
+        CompoundTag tag = new CompoundTag();
+        tag.putString("id", "hbm:bulk");
+        tag.put(BULK_KEY, data);
+        return tag;
     }
 }

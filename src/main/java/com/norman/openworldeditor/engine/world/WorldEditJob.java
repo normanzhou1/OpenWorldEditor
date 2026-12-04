@@ -75,6 +75,7 @@ public final class WorldEditJob {
     private final ServerLevel level;
     private final BlockBox rawBox;
     private final BlockState fillTargetState;
+    private final CompoundTag fillCompatTag;
     private final PlanarizeSpec planarizeSpec;
     private final PasteSpec pasteSpec;
     private final BlockEditRecord replayRecord;
@@ -111,6 +112,7 @@ public final class WorldEditJob {
             ServerLevel level,
             BlockBox rawBox,
             BlockState fillTargetState,
+            CompoundTag fillCompatTag,
             PlanarizeSpec planarizeSpec,
             PasteSpec pasteSpec,
             BlockEditRecord replayRecord,
@@ -121,6 +123,7 @@ public final class WorldEditJob {
         this.level = level;
         this.rawBox = rawBox;
         this.fillTargetState = fillTargetState;
+        this.fillCompatTag = fillCompatTag;
         this.planarizeSpec = planarizeSpec;
         this.pasteSpec = pasteSpec;
         this.replayRecord = replayRecord;
@@ -136,7 +139,20 @@ public final class WorldEditJob {
             BlockState targetState,
             String summary,
             CompletionListener listener) {
-        return new WorldEditJob(context, level, rawBox, targetState, null, null, null, false, summary, listener);
+        return forFill(context, level, rawBox, targetState, null, summary, listener);
+    }
+
+    public static WorldEditJob forFill(
+            ExecutionContext context,
+            ServerLevel level,
+            BlockBox rawBox,
+            BlockState targetState,
+            CompoundTag fillCompatTag,
+            String summary,
+            CompletionListener listener) {
+        return new WorldEditJob(
+                context, level, rawBox, targetState, fillCompatTag,
+                null, null, null, false, summary, listener);
     }
 
     public static WorldEditJob forPlanarize(
@@ -151,6 +167,7 @@ public final class WorldEditJob {
                 context,
                 level,
                 rawBox,
+                null,
                 null,
                 new PlanarizeSpec(foundationState, options, TerrainBlockClassifier.INSTANCE),
                 null,
@@ -183,6 +200,7 @@ public final class WorldEditJob {
                 destRaw,
                 null,
                 null,
+                null,
                 new PasteSpec(pasteVolume, clearSourceBox, pasteAir, keepExisting),
                 null,
                 false,
@@ -196,7 +214,8 @@ public final class WorldEditJob {
             BlockEditRecord record,
             boolean undo,
             CompletionListener listener) {
-        return new WorldEditJob(context, level, record.box(), null, null, null, record, undo, record.summary(), listener);
+        return new WorldEditJob(
+                context, level, record.box(), null, null, null, null, record, undo, record.summary(), listener);
     }
 
     /** Captures a region into a sanitized {@link PalettedVolume} using temporary chunk tickets. */
@@ -399,6 +418,15 @@ public final class WorldEditJob {
                     box.sizeX(), box.sizeY(), box.sizeZ(), Blocks.AIR.defaultBlockState());
             afterVolume = PalettedVolume.empty(
                     box.sizeX(), box.sizeY(), box.sizeZ(), fillTargetState);
+            if (fillCompatTag != null) {
+                for (int y = 0; y < box.sizeY(); y++) {
+                    for (int z = 0; z < box.sizeZ(); z++) {
+                        for (int x = 0; x < box.sizeX(); x++) {
+                            afterVolume.putBlockEntity(x, y, z, fillCompatTag);
+                        }
+                    }
+                }
+            }
             sourceVolume = afterVolume;
             phase = Phase.SNAPSHOT;
         }

@@ -105,6 +105,8 @@ public final class WorldEditGameTests {
             fnKey("ntm_bulk_sanitizer_and_registry");
     private static final ResourceKey<Consumer<GameTestHelper>> NTM_NEXT_LIVE_COMPAT_FN =
             fnKey("ntm_next_live_zirnox_and_pipe_compat");
+    private static final ResourceKey<Consumer<GameTestHelper>> NTM_NEXT_LIVE_RBMK_COMPAT_FN =
+            fnKey("ntm_next_live_rbmk_compat");
 
     static {
         TEST_FUNCTIONS.register(LARGE_FILL_AND_UNDO_FN.identifier().getPath(),
@@ -127,6 +129,8 @@ public final class WorldEditGameTests {
                 () -> WorldEditGameTests::ntmBulkSanitizerAndRegistry);
         TEST_FUNCTIONS.register(NTM_NEXT_LIVE_COMPAT_FN.identifier().getPath(),
                 () -> WorldEditGameTests::ntmNextLiveZirnoxAndPipeCompat);
+        TEST_FUNCTIONS.register(NTM_NEXT_LIVE_RBMK_COMPAT_FN.identifier().getPath(),
+                () -> WorldEditGameTests::ntmNextLiveRbmkCompat);
     }
 
     private WorldEditGameTests() {
@@ -154,6 +158,7 @@ public final class WorldEditGameTests {
         registerFunctionTest(event, MOD_COMPAT_NON_BE_BRIDGE_FN, data);
         registerFunctionTest(event, NTM_BULK_SANITIZER_AND_REGISTRY_FN, data);
         registerFunctionTest(event, NTM_NEXT_LIVE_COMPAT_FN, data);
+        registerFunctionTest(event, NTM_NEXT_LIVE_RBMK_COMPAT_FN, data);
     }
 
     private static void registerFunctionTest(
@@ -1118,13 +1123,32 @@ public final class WorldEditGameTests {
             AtomicReference<JobOutcome> moveResult = new AtomicReference<>();
             AtomicReference<JobOutcome> undoResult = new AtomicReference<>();
             AtomicReference<JobOutcome> clearFillResult = new AtomicReference<>();
-            AtomicReference<JobOutcome> pipeFillResult = new AtomicReference<>();
+            AtomicReference<JobOutcome> pipeFillWaterResult = new AtomicReference<>();
+            AtomicReference<JobOutcome> pipeFillLavaResult = new AtomicReference<>();
+            AtomicReference<JobOutcome> pipeFillUndoResult = new AtomicReference<>();
 
+            BlockPos adjacentWaterPipe = helper.absolutePos(new BlockPos(6, 2, 8));
             BlockPos fillPipesMin = helper.absolutePos(new BlockPos(7, 2, 8));
             BlockPos fillPipesMax = helper.absolutePos(new BlockPos(9, 2, 8));
             BlockBox fillPipesBox = BlockBox.between(
                     fillPipesMin.getX(), fillPipesMin.getY(), fillPipesMin.getZ(),
                     fillPipesMax.getX(), fillPipesMax.getY(), fillPipesMax.getZ());
+
+            // Pre-place an adjacent WATER pipe to verify eyedropper compat capture + typed fill connection.
+            level.setBlock(adjacentWaterPipe, pipeBlock.defaultBlockState(), Block.UPDATE_ALL);
+            mRetypeNode.invoke(null, level, adjacentWaterPipe.asLong(), Fluids.WATER);
+            CompoundTag sampledWaterTag = ModCompatRegistry.captureClientFillData(
+                    level, adjacentWaterPipe, level.getBlockState(adjacentWaterPipe));
+            helper.assertTrue(sampledWaterTag != null && ModCompatRegistry.hasCompatData(sampledWaterTag),
+                    "Expected captureClientFillData to capture hbm_bulk fluid from typed pipe");
+            CompoundTag sanitizedWaterFill = ModCompatRegistry.sanitizeFillCompatTag(
+                    pipeBlock.defaultBlockState(), sampledWaterTag);
+            CompoundTag lavaRaw = new CompoundTag();
+            CompoundTag lavaBulk = new CompoundTag();
+            lavaBulk.putString("fluid", "minecraft:lava");
+            lavaRaw.put(NtmNextCompatBridge.BULK_KEY, lavaBulk);
+            CompoundTag sanitizedLavaFill = ModCompatRegistry.sanitizeFillCompatTag(
+                    pipeBlock.defaultBlockState(), lavaRaw);
 
             EditTaskScheduler.enqueuePasteOrMove(
                     ExecutionContext.creative(playerId),
@@ -1223,30 +1247,271 @@ public final class WorldEditGameTests {
                             throw new RuntimeException(e);
                         }
 
-                        // 4. Test Fill with hbm:fluid_pipe updates arm connections and network.
+                        // 4. Test typed FluidPipe fill (WATER): fluid preserved, arms connected to neighbor.
                         EditTaskScheduler.enqueueFill(
                                 ExecutionContext.creative(playerId),
                                 level,
                                 fillPipesBox,
                                 pipeBlock.defaultBlockState(),
-                                "gametest ntm pipe fill",
-                                (ok, txId, aff, bytes, msg) -> pipeFillResult.set(new JobOutcome(ok, txId, aff, msg)));
+                                sanitizedWaterFill,
+                                "gametest ntm typed water pipe fill",
+                                (ok, txId, aff, bytes, msg) -> pipeFillWaterResult.set(new JobOutcome(ok, txId, aff, msg)));
                     })
                     .thenWaitUntil(() -> {
-                        JobOutcome pipeFill = pipeFillResult.get();
-                        helper.assertTrue(pipeFill != null, "NTM pipe fill did not finish");
-                        helper.assertTrue(pipeFill.success(), "NTM pipe fill failed: " + pipeFill.message());
+                        JobOutcome pipeFill = pipeFillWaterResult.get();
+                        helper.assertTrue(pipeFill != null, "NTM water pipe fill did not finish");
+                        helper.assertTrue(pipeFill.success(), "NTM water pipe fill failed: " + pipeFill.message());
                         BlockPos midPipe = fillPipesMin.offset(1, 0, 0);
                         BlockState midState = level.getBlockState(midPipe);
                         helper.assertTrue(midState.is(pipeBlock)
                                         && midState.getValue(BlockStateProperties.EAST)
                                         && midState.getValue(BlockStateProperties.WEST),
-                                "Expected middle filled pipe to connect EAST and WEST, got " + midState);
+                                "Expected middle filled water pipe to connect EAST and WEST, got " + midState);
+                        BlockState adjState = level.getBlockState(adjacentWaterPipe);
+                        helper.assertTrue(adjState.is(pipeBlock) && adjState.getValue(BlockStateProperties.EAST),
+                                "Expected adjacent pre-existing water pipe to connect EAST to filled row");
+                        try {
+                            for (int x = fillPipesBox.minX(); x <= fillPipesBox.maxX(); x++) {
+                                BlockPos p = new BlockPos(x, fillPipesBox.minY(), fillPipesBox.minZ());
+                                helper.assertTrue(mPipeFluidAt.invoke(null, level, p) == Fluids.WATER,
+                                        "Filled pipe missing WATER fluid at " + p);
+                            }
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+
+                        // 5. Re-type in place with LAVA pipe fill, then test Undo back to WATER.
+                        EditTaskScheduler.enqueueFill(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                fillPipesBox,
+                                pipeBlock.defaultBlockState(),
+                                sanitizedLavaFill,
+                                "gametest ntm typed lava pipe refill",
+                                (ok, txId, aff, bytes, msg) -> pipeFillLavaResult.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome lavaFill = pipeFillLavaResult.get();
+                        helper.assertTrue(lavaFill != null, "NTM lava pipe refill did not finish");
+                        helper.assertTrue(lavaFill.success(), "NTM lava pipe refill failed: " + lavaFill.message());
+                        try {
+                            for (int x = fillPipesBox.minX(); x <= fillPipesBox.maxX(); x++) {
+                                BlockPos p = new BlockPos(x, fillPipesBox.minY(), fillPipesBox.minZ());
+                                helper.assertTrue(mPipeFluidAt.invoke(null, level, p) == Fluids.LAVA,
+                                        "Refilled pipe missing LAVA fluid at " + p);
+                            }
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+                        BlockEditRecord lavaRec = ServerHistoryStore.find(playerId, lavaFill.txId()).orElse(null);
+                        helper.assertTrue(lavaRec != null, "Missing lava pipe refill history record");
+                        EditTaskScheduler.enqueueReplayBatch(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                List.of(lavaRec),
+                                true,
+                                (ok, txId, aff, bytes, msg) -> pipeFillUndoResult.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome undo = pipeFillUndoResult.get();
+                        helper.assertTrue(undo != null, "NTM lava pipe refill undo did not finish");
+                        helper.assertTrue(undo.success(), "NTM lava pipe refill undo failed: " + undo.message());
+                        try {
+                            for (int x = fillPipesBox.minX(); x <= fillPipesBox.maxX(); x++) {
+                                BlockPos p = new BlockPos(x, fillPipesBox.minY(), fillPipesBox.minZ());
+                                helper.assertTrue(mPipeFluidAt.invoke(null, level, p) == Fluids.WATER,
+                                        "Pipe fluid did not revert to WATER on undo at " + p);
+                            }
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
                         ServerHistoryStore.clearPlayer(playerId);
                     })
                     .thenSucceed();
         } catch (ReflectiveOperationException e) {
             helper.fail("Reflection setup for NTM live GameTest failed: " + e);
+        }
+    }
+
+    private static void ntmNextLiveRbmkCompat(GameTestHelper helper) {
+        if (!ModList.get().isLoaded("hbm")) {
+            helper.succeed();
+            return;
+        }
+        helper.assertTrue(NtmNextCompatBridge.INSTANCE.isAvailable(),
+                "Expected NtmNextCompatBridge active for RBMK test");
+
+        Block fuelRodBlock = BuiltInRegistries.BLOCK.getOptional(
+                Identifier.fromNamespaceAndPath("hbm", "rbmk_fuel_rod")).orElse(null);
+        Block boilerBlock = BuiltInRegistries.BLOCK.getOptional(
+                Identifier.fromNamespaceAndPath("hbm", "rbmk_boiler")).orElse(null);
+        helper.assertTrue(fuelRodBlock != null && boilerBlock != null,
+                "Expected hbm:rbmk_fuel_rod and hbm:rbmk_boiler to be registered");
+
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ServerHistoryStore.clearPlayer(playerId);
+
+        try {
+            Class<?> cCore = Class.forName("com.hbm.blocks.multiblock.MultiblockCoreBlock");
+            Class<?> cRbmkParams = Class.forName("com.hbm.blockentity.machine.rbmk.RbmkParams");
+            int aboveCore = (int) cRbmkParams.getMethod("heightAboveCore").invoke(null);
+            var mPlaceAssembled = cCore.getMethod(
+                    "placeAssembled", LevelAccessor.class, BlockPos.class, Direction.class);
+            var mOwnerOf = cCore.getMethod("ownerOf", net.minecraft.world.level.Level.class, BlockPos.class);
+
+            int maxDy = aboveCore + 3;
+            for (int dy = 2; dy <= maxDy; dy++) {
+                for (int dz = 0; dz <= 8; dz++) {
+                    for (int dx = 0; dx <= 10; dx++) {
+                        level.setBlock(helper.absolutePos(new BlockPos(dx, dy, dz)),
+                                Blocks.AIR.defaultBlockState(), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+                    }
+                }
+            }
+
+            BlockPos rodCore = helper.absolutePos(new BlockPos(1, 2, 1));
+            BlockPos boilerCore = helper.absolutePos(new BlockPos(2, 2, 1));
+            mPlaceAssembled.invoke(fuelRodBlock, level, rodCore, Direction.NORTH);
+            mPlaceAssembled.invoke(boilerBlock, level, boilerCore, Direction.NORTH);
+
+            helper.assertTrue(mOwnerOf.invoke(null, level, rodCore.above(1)) != null
+                            && mOwnerOf.invoke(null, level, rodCore.above(aboveCore)) != null,
+                    "Placed RBMK fuel rod cells missing ownerOf index");
+
+            BlockBox srcBox = BlockBox.between(
+                    rodCore.getX(), rodCore.getY(), rodCore.getZ(),
+                    boilerCore.getX(), rodCore.getY() + aboveCore, boilerCore.getZ());
+
+            // 1. Refuse fill targeting RBMK column blocks.
+            helper.assertTrue(ModCompatRegistry.validateFillTarget(fuelRodBlock.defaultBlockState(), srcBox).isPresent(),
+                    "Expected fill target refusal for RBMK column");
+
+            // 2. Capture SMART_COPY & FULL_DATA and verify Copy+Paste preserves BE + MenuProvider + ownerOf.
+            PalettedVolume<BlockState, CompoundTag> copied =
+                    WorldEditJob.captureSelection(level, srcBox, CopyStrategy.SMART_COPY);
+            BlockPos copyDest = helper.absolutePos(new BlockPos(5, 2, 1));
+            BlockPos copyRodCore = copyDest;
+            BlockPos copyBoilerCore = copyDest.offset(1, 0, 0);
+
+            AtomicReference<JobOutcome> copyPasteRes = new AtomicReference<>();
+            AtomicReference<JobOutcome> moveRes = new AtomicReference<>();
+            AtomicReference<JobOutcome> undoRes = new AtomicReference<>();
+
+            EditTaskScheduler.enqueuePasteOrMove(
+                    ExecutionContext.creative(playerId),
+                    level,
+                    copyDest,
+                    copied,
+                    null,
+                    false,
+                    false,
+                    "gametest rbmk copy paste",
+                    (ok, txId, aff, bytes, msg) -> copyPasteRes.set(new JobOutcome(ok, txId, aff, msg)));
+
+            BlockPos moveDest = helper.absolutePos(new BlockPos(5, 2, 5));
+            BlockBox movedSrcBox = BlockBox.between(
+                    copyDest.getX(), copyDest.getY(), copyDest.getZ(),
+                    copyBoilerCore.getX(), copyDest.getY() + aboveCore, copyBoilerCore.getZ());
+
+            helper.startSequence()
+                    .thenWaitUntil(() -> {
+                        JobOutcome res = copyPasteRes.get();
+                        helper.assertTrue(res != null, "RBMK copy+paste did not finish");
+                        helper.assertTrue(res.success(), "RBMK copy+paste failed: " + res.message());
+                        helper.assertTrue(level.getBlockState(copyRodCore).is(fuelRodBlock)
+                                        && level.getBlockEntity(copyRodCore) instanceof net.minecraft.world.MenuProvider,
+                                "Pasted RBMK fuel rod missing live MenuProvider BE at " + copyRodCore);
+                        helper.assertTrue(level.getBlockState(copyBoilerCore).is(boilerBlock)
+                                        && level.getBlockEntity(copyBoilerCore) instanceof net.minecraft.world.MenuProvider,
+                                "Pasted RBMK boiler missing live MenuProvider BE at " + copyBoilerCore);
+                        helper.assertTrue(level.getBlockEntity(copyRodCore.above(1)) == null
+                                        && level.getBlockState(copyRodCore.above(aboveCore)).is(fuelRodBlock),
+                                "Pasted RBMK upper column cells invalid");
+                        try {
+                            helper.assertTrue(mOwnerOf.invoke(null, level, copyRodCore.above(1)) != null
+                                            && mOwnerOf.invoke(null, level, copyRodCore.above(aboveCore)) != null
+                                            && mOwnerOf.invoke(null, level, copyBoilerCore.above(aboveCore)) != null,
+                                    "Pasted RBMK upper cells lost MultiblockCoreIndex ownership (GUI blocked)");
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+
+                        // 3. Capture FULL_DATA from pasted copy and Move CW90.
+                        PalettedVolume<BlockState, CompoundTag> moveVol = BlockStateTransformHelper.transformVolume(
+                                WorldEditJob.captureSelection(level, movedSrcBox, CopyStrategy.FULL_DATA),
+                                HorizontalTransform.IDENTITY.rotateCw90(),
+                                CopyStrategy.FULL_DATA,
+                                level.registryAccess());
+                        EditTaskScheduler.enqueuePasteOrMove(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                moveDest,
+                                moveVol,
+                                movedSrcBox,
+                                false,
+                                false,
+                                "gametest rbmk move cw90",
+                                (ok, txId, aff, bytes, msg) -> moveRes.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome mv = moveRes.get();
+                        helper.assertTrue(mv != null, "RBMK move did not finish");
+                        helper.assertTrue(mv.success(), "RBMK move failed: " + mv.message());
+                        helper.assertTrue(level.getBlockState(copyRodCore).isAir()
+                                        && level.getBlockState(copyRodCore.above(aboveCore)).isAir(),
+                                "Cleared RBMK source column not air after move");
+
+                        BlockBox moveDestBox = BlockBox.between(
+                                moveDest.getX(), moveDest.getY(), moveDest.getZ(),
+                                moveDest.getX() + 1, moveDest.getY() + aboveCore, moveDest.getZ() + 1);
+                        BlockPos movedRodCore = findBlockInBox(level, moveDestBox, fuelRodBlock);
+                        BlockPos movedBoilerCore = findBlockInBox(level, moveDestBox, boilerBlock);
+                        helper.assertTrue(movedRodCore != null
+                                        && movedRodCore.getY() == moveDest.getY()
+                                        && level.getBlockEntity(movedRodCore) instanceof net.minecraft.world.MenuProvider,
+                                "Moved RBMK fuel rod missing MenuProvider BE");
+                        helper.assertTrue(movedBoilerCore != null
+                                        && movedBoilerCore.getY() == moveDest.getY()
+                                        && level.getBlockEntity(movedBoilerCore) instanceof net.minecraft.world.MenuProvider,
+                                "Moved RBMK boiler missing MenuProvider BE");
+                        try {
+                            helper.assertTrue(mOwnerOf.invoke(null, level, copyRodCore.above(1)) == null,
+                                    "Cleared RBMK source index still present");
+                            helper.assertTrue(mOwnerOf.invoke(null, level, movedRodCore.above(1)) != null
+                                            && mOwnerOf.invoke(null, level, movedRodCore.above(aboveCore)) != null,
+                                    "Moved RBMK cells missing ownerOf index");
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+
+                        BlockEditRecord mvRec = ServerHistoryStore.find(playerId, mv.txId()).orElse(null);
+                        helper.assertTrue(mvRec != null, "Missing RBMK move history record");
+                        EditTaskScheduler.enqueueReplayBatch(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                List.of(mvRec),
+                                true,
+                                (ok, txId, aff, bytes, msg) -> undoRes.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome undo = undoRes.get();
+                        helper.assertTrue(undo != null, "RBMK move undo did not finish");
+                        helper.assertTrue(undo.success(), "RBMK move undo failed: " + undo.message());
+                        helper.assertTrue(level.getBlockState(copyRodCore).is(fuelRodBlock)
+                                        && level.getBlockEntity(copyRodCore) instanceof net.minecraft.world.MenuProvider,
+                                "Undone RBMK fuel rod missing MenuProvider BE");
+                        try {
+                            helper.assertTrue(mOwnerOf.invoke(null, level, copyRodCore.above(aboveCore)) != null,
+                                    "Undone RBMK fuel rod top cell missing ownerOf index");
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+                        ServerHistoryStore.clearPlayer(playerId);
+                    })
+                    .thenSucceed();
+        } catch (ReflectiveOperationException e) {
+            helper.fail("Reflection setup for RBMK GameTest failed: " + e);
         }
     }
 
