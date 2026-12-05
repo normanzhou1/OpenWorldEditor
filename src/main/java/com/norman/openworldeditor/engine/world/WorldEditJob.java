@@ -72,6 +72,20 @@ public final class WorldEditJob {
             boolean keepExisting) {
     }
 
+    private record SparseBlockSpec(
+            List<BlockPos> positions,
+            BlockState targetState,
+            CompoundTag compatTag,
+            boolean forcePlace) {
+    }
+
+    private record MultiStampSpec(
+            List<BlockPos> origins,
+            PalettedVolume<BlockState, CompoundTag> stampVolume,
+            boolean protectBlueprintAir,
+            boolean forcePlace) {
+    }
+
     private final ExecutionContext context;
     private final ServerLevel level;
     private final BlockBox rawBox;
@@ -79,6 +93,8 @@ public final class WorldEditJob {
     private final CompoundTag fillCompatTag;
     private final PlanarizeSpec planarizeSpec;
     private final PasteSpec pasteSpec;
+    private final SparseBlockSpec sparseBlockSpec;
+    private final MultiStampSpec multiStampSpec;
     private final BlockEditRecord replayRecord;
     private final boolean undo;
     private String resultSummary;
@@ -91,6 +107,7 @@ public final class WorldEditJob {
     private PalettedVolume<BlockState, CompoundTag> afterVolume;
     private PalettedVolume<BlockState, CompoundTag> sourceBeforeVolume;
     private PalettedVolume<BlockState, CompoundTag> sourceVolume;
+    private long[] touchedPositions;
 
     private final Set<ChunkPos> ticketChunks = new LinkedHashSet<>();
     private final List<BlockPos> writeOrder = new ArrayList<>();
@@ -116,6 +133,8 @@ public final class WorldEditJob {
             CompoundTag fillCompatTag,
             PlanarizeSpec planarizeSpec,
             PasteSpec pasteSpec,
+            SparseBlockSpec sparseBlockSpec,
+            MultiStampSpec multiStampSpec,
             BlockEditRecord replayRecord,
             boolean undo,
             String summary,
@@ -127,6 +146,8 @@ public final class WorldEditJob {
         this.fillCompatTag = fillCompatTag;
         this.planarizeSpec = planarizeSpec;
         this.pasteSpec = pasteSpec;
+        this.sparseBlockSpec = sparseBlockSpec;
+        this.multiStampSpec = multiStampSpec;
         this.replayRecord = replayRecord;
         this.undo = undo;
         this.resultSummary = summary;
@@ -153,7 +174,7 @@ public final class WorldEditJob {
             CompletionListener listener) {
         return new WorldEditJob(
                 context, level, rawBox, targetState, fillCompatTag,
-                null, null, null, false, summary, listener);
+                null, null, null, null, null, false, summary, listener);
     }
 
     public static WorldEditJob forPlanarize(
@@ -171,6 +192,8 @@ public final class WorldEditJob {
                 null,
                 null,
                 new PlanarizeSpec(foundationState, options, TerrainBlockClassifier.INSTANCE),
+                null,
+                null,
                 null,
                 null,
                 false,
@@ -204,6 +227,98 @@ public final class WorldEditJob {
                 null,
                 new PasteSpec(pasteVolume, clearSourceBox, pasteAir, keepExisting),
                 null,
+                null,
+                null,
+                false,
+                summary,
+                listener);
+    }
+
+    public static WorldEditJob forSparseBlocks(
+            ExecutionContext context,
+            ServerLevel level,
+            List<BlockPos> positions,
+            BlockState targetState,
+            CompoundTag compatTag,
+            boolean forcePlace,
+            String summary,
+            CompletionListener listener) {
+        Objects.requireNonNull(positions, "positions");
+        if (positions.isEmpty()) {
+            throw new IllegalArgumentException("positions must not be empty");
+        }
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        List<BlockPos> copy = new ArrayList<>(positions.size());
+        for (BlockPos p : positions) {
+            BlockPos imm = p.immutable();
+            copy.add(imm);
+            minX = Math.min(minX, imm.getX());
+            minY = Math.min(minY, imm.getY());
+            minZ = Math.min(minZ, imm.getZ());
+            maxX = Math.max(maxX, imm.getX());
+            maxY = Math.max(maxY, imm.getY());
+            maxZ = Math.max(maxZ, imm.getZ());
+        }
+        BlockBox bounds = new BlockBox(minX, minY, minZ, maxX, maxY, maxZ);
+        return new WorldEditJob(
+                context,
+                level,
+                bounds,
+                null,
+                null,
+                null,
+                null,
+                new SparseBlockSpec(List.copyOf(copy), targetState, compatTag == null ? null : compatTag.copy(), forcePlace),
+                null,
+                null,
+                false,
+                summary,
+                listener);
+    }
+
+    public static WorldEditJob forBlueprintStamps(
+            ExecutionContext context,
+            ServerLevel level,
+            List<BlockPos> origins,
+            PalettedVolume<BlockState, CompoundTag> stampVolume,
+            boolean protectBlueprintAir,
+            boolean forcePlace,
+            String summary,
+            CompletionListener listener) {
+        Objects.requireNonNull(origins, "origins");
+        Objects.requireNonNull(stampVolume, "stampVolume");
+        if (origins.isEmpty()) {
+            throw new IllegalArgumentException("origins must not be empty");
+        }
+        int sx = stampVolume.sizeX();
+        int sy = stampVolume.sizeY();
+        int sz = stampVolume.sizeZ();
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        List<BlockPos> copy = new ArrayList<>(origins.size());
+        for (BlockPos o : origins) {
+            BlockPos imm = o.immutable();
+            copy.add(imm);
+            minX = Math.min(minX, imm.getX());
+            minY = Math.min(minY, imm.getY());
+            minZ = Math.min(minZ, imm.getZ());
+            maxX = Math.max(maxX, imm.getX() + sx - 1);
+            maxY = Math.max(maxY, imm.getY() + sy - 1);
+            maxZ = Math.max(maxZ, imm.getZ() + sz - 1);
+        }
+        BlockBox bounds = new BlockBox(minX, minY, minZ, maxX, maxY, maxZ);
+        return new WorldEditJob(
+                context,
+                level,
+                bounds,
+                null,
+                null,
+                null,
+                null,
+                null,
+                new MultiStampSpec(List.copyOf(copy), stampVolume, protectBlueprintAir, forcePlace),
+                null,
                 false,
                 summary,
                 listener);
@@ -216,7 +331,8 @@ public final class WorldEditJob {
             boolean undo,
             CompletionListener listener) {
         return new WorldEditJob(
-                context, level, record.box(), null, null, null, null, record, undo, record.summary(), listener);
+                context, level, record.box(), null, null, null, null, null, null,
+                record, undo, record.summary(), listener);
     }
 
     /** Captures a region into a sanitized {@link PalettedVolume} using temporary chunk tickets. */
@@ -378,9 +494,26 @@ public final class WorldEditJob {
         }
 
         ServerChunkCache chunkSource = level.getChunkSource();
-        acquireBoxTickets(chunkSource, box);
-        if (clearSourceBox != null) {
-            acquireBoxTickets(chunkSource, clearSourceBox);
+        boolean useSparseReplay = replayRecord != null && replayRecord.touchedPositions() != null;
+        if (useSparseReplay) {
+            touchedPositions = replayRecord.touchedPositions();
+            acquireSparseTicketsAndOrder(chunkSource, touchedPositions, writeOrder);
+        } else if (sparseBlockSpec != null) {
+            touchedPositions = collectSparsePositions(sparseBlockSpec.positions(), clampedMinY, clampedMaxY);
+            acquireSparseTicketsAndOrder(chunkSource, touchedPositions, writeOrder);
+        } else if (multiStampSpec != null) {
+            touchedPositions = collectMultiStampPositions(
+                    multiStampSpec.origins(), multiStampSpec.stampVolume(), clampedMinY, clampedMaxY);
+            acquireSparseTicketsAndOrder(chunkSource, touchedPositions, writeOrder);
+        } else {
+            acquireBoxTickets(chunkSource, box);
+            if (clearSourceBox != null) {
+                acquireBoxTickets(chunkSource, clearSourceBox);
+            }
+            appendChunkAlignedOrder(box, writeOrder);
+            if (clearSourceBox != null) {
+                appendChunkAlignedOrder(clearSourceBox, sourceWriteOrder);
+            }
         }
         ticketsAcquired = true;
 
@@ -388,11 +521,6 @@ public final class WorldEditJob {
             if (chunkSource.getChunk(cp.x(), cp.z(), ChunkStatus.FULL, true) == null) {
                 throw new IllegalStateException("Chunk (" + cp.x() + ", " + cp.z() + ") failed to load FULL");
             }
-        }
-
-        appendChunkAlignedOrder(box, writeOrder);
-        if (clearSourceBox != null) {
-            appendChunkAlignedOrder(clearSourceBox, sourceWriteOrder);
         }
 
         cursor = 0;
@@ -403,7 +531,7 @@ public final class WorldEditJob {
             sourceBeforeVolume = replayRecord.sourceBeforeVolume();
             sourceVolume = undo ? beforeVolume : afterVolume;
             phase = Phase.PHASE_A_SILENT_WRITE;
-        } else if (planarizeSpec != null || pasteSpec != null) {
+        } else if (planarizeSpec != null || pasteSpec != null || sparseBlockSpec != null || multiStampSpec != null) {
             beforeVolume = PalettedVolume.empty(
                     box.sizeX(), box.sizeY(), box.sizeZ(), Blocks.AIR.defaultBlockState());
             if (clearSourceBox != null) {
@@ -431,6 +559,88 @@ public final class WorldEditJob {
             sourceVolume = afterVolume;
             phase = Phase.SNAPSHOT;
         }
+    }
+
+    private static long[] collectSparsePositions(List<BlockPos> positions, int minY, int maxY) {
+        Set<Long> unique = new LinkedHashSet<>(positions.size());
+        for (BlockPos p : positions) {
+            if (p.getY() >= minY && p.getY() <= maxY) {
+                unique.add(p.asLong());
+            }
+        }
+        long[] result = new long[unique.size()];
+        int idx = 0;
+        for (long packed : unique) {
+            result[idx++] = packed;
+        }
+        return result;
+    }
+
+    private static long[] collectMultiStampPositions(
+            List<BlockPos> origins,
+            PalettedVolume<BlockState, CompoundTag> stamp,
+            int minY,
+            int maxY) {
+        int sx = stamp.sizeX();
+        int sy = stamp.sizeY();
+        int sz = stamp.sizeZ();
+        Set<Long> unique = new LinkedHashSet<>(origins.size() * sx * sy * sz);
+        BlockPos.MutableBlockPos scratch = new BlockPos.MutableBlockPos();
+        for (BlockPos origin : origins) {
+            for (int ly = 0; ly < sy; ly++) {
+                int wy = origin.getY() + ly;
+                if (wy < minY || wy > maxY) {
+                    continue;
+                }
+                for (int lz = 0; lz < sz; lz++) {
+                    int wz = origin.getZ() + lz;
+                    for (int lx = 0; lx < sx; lx++) {
+                        scratch.set(origin.getX() + lx, wy, wz);
+                        unique.add(scratch.asLong());
+                    }
+                }
+            }
+        }
+        long[] result = new long[unique.size()];
+        int idx = 0;
+        for (long packed : unique) {
+            result[idx++] = packed;
+        }
+        return result;
+    }
+
+    private void acquireSparseTicketsAndOrder(
+            ServerChunkCache chunkSource,
+            long[] packedPositions,
+            List<BlockPos> out) {
+        List<BlockPos> sorted = new ArrayList<>(packedPositions.length);
+        for (long packed : packedPositions) {
+            BlockPos pos = BlockPos.of(packed);
+            sorted.add(pos);
+            int minCX = Math.floorDiv(pos.getX() - 1, 16);
+            int maxCX = Math.floorDiv(pos.getX() + 1, 16);
+            int minCZ = Math.floorDiv(pos.getZ() - 1, 16);
+            int maxCZ = Math.floorDiv(pos.getZ() + 1, 16);
+            for (int cz = minCZ; cz <= maxCZ; cz++) {
+                for (int cx = minCX; cx <= maxCX; cx++) {
+                    ChunkPos cp = new ChunkPos(cx, cz);
+                    if (ticketChunks.add(cp)) {
+                        chunkSource.addTicketWithRadius(TicketType.PLAYER_LOADING, cp, 0);
+                    }
+                }
+            }
+        }
+        sorted.sort((a, b) -> {
+            int byCZ = Integer.compare(a.getZ() >> 4, b.getZ() >> 4);
+            if (byCZ != 0) return byCZ;
+            int byCX = Integer.compare(a.getX() >> 4, b.getX() >> 4);
+            if (byCX != 0) return byCX;
+            int byY = Integer.compare(a.getY(), b.getY());
+            if (byY != 0) return byY;
+            int byZ = Integer.compare(a.getZ(), b.getZ());
+            return byZ != 0 ? byZ : Integer.compare(a.getX(), b.getX());
+        });
+        out.addAll(sorted);
     }
 
     private void acquireBoxTickets(ServerChunkCache chunkSource, BlockBox targetBox) {
@@ -508,6 +718,12 @@ public final class WorldEditJob {
         } else if (pasteSpec != null) {
             afterVolume = composePasteAfterVolume();
             sourceVolume = afterVolume;
+        } else if (sparseBlockSpec != null) {
+            afterVolume = composeSparseBlocksAfterVolume();
+            sourceVolume = afterVolume;
+        } else if (multiStampSpec != null) {
+            afterVolume = composeMultiStampAfterVolume();
+            sourceVolume = afterVolume;
         }
         cursor = 0;
         sourceCursor = 0;
@@ -532,6 +748,104 @@ public final class WorldEditJob {
         if (tag != null) {
             destVolume.putBlockEntity(lx, ly, lz, tag);
         }
+    }
+
+    private PalettedVolume<BlockState, CompoundTag> composeSparseBlocksAfterVolume() {
+        PalettedVolume<BlockState, CompoundTag> out = beforeVolume.copy();
+        BlockState target = sparseBlockSpec.targetState();
+        CompoundTag compat = sparseBlockSpec.compatTag();
+        boolean force = sparseBlockSpec.forcePlace();
+        for (BlockPos pos : writeOrder) {
+            int lx = pos.getX() - box.minX();
+            int ly = pos.getY() - box.minY();
+            int lz = pos.getZ() - box.minZ();
+            BlockState existing = beforeVolume.get(lx, ly, lz);
+            if (!force && !existing.isAir()) {
+                continue;
+            }
+            out.set(lx, ly, lz, target);
+            if (compat != null && !target.isAir()
+                    && (target.hasBlockEntity() || ModCompatRegistry.hasCompatData(compat))) {
+                out.putBlockEntity(lx, ly, lz, compat.copy());
+            } else {
+                out.removeBlockEntity(lx, ly, lz);
+            }
+        }
+        return out;
+    }
+
+    private PalettedVolume<BlockState, CompoundTag> composeMultiStampAfterVolume() {
+        PalettedVolume<BlockState, CompoundTag> out = beforeVolume.copy();
+        PalettedVolume<BlockState, CompoundTag> src = multiStampSpec.stampVolume();
+        int sx = src.sizeX();
+        int sy = src.sizeY();
+        int sz = src.sizeZ();
+        boolean protectAir = multiStampSpec.protectBlueprintAir();
+        boolean force = multiStampSpec.forcePlace();
+
+        int placed = 0;
+        int skipped = 0;
+        for (BlockPos origin : multiStampSpec.origins()) {
+            if (!force) {
+                boolean conflict = false;
+                for (int ly = 0; ly < sy && !conflict; ly++) {
+                    int wy = origin.getY() + ly;
+                    if (wy < box.minY() || wy > box.maxY()) {
+                        continue;
+                    }
+                    int by = wy - box.minY();
+                    for (int lz = 0; lz < sz && !conflict; lz++) {
+                        int bz = origin.getZ() + lz - box.minZ();
+                        for (int lx = 0; lx < sx; lx++) {
+                            int bx = origin.getX() + lx - box.minX();
+                            BlockState stampState = src.get(lx, ly, lz);
+                            if (!protectAir && stampState.isAir()) {
+                                continue;
+                            }
+                            if (!out.get(bx, by, bz).isAir()) {
+                                conflict = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (conflict) {
+                    skipped++;
+                    continue;
+                }
+            }
+
+            for (int ly = 0; ly < sy; ly++) {
+                int wy = origin.getY() + ly;
+                if (wy < box.minY() || wy > box.maxY()) {
+                    continue;
+                }
+                int by = wy - box.minY();
+                for (int lz = 0; lz < sz; lz++) {
+                    int bz = origin.getZ() + lz - box.minZ();
+                    for (int lx = 0; lx < sx; lx++) {
+                        int bx = origin.getX() + lx - box.minX();
+                        BlockState stampState = src.get(lx, ly, lz);
+                        if (!protectAir && stampState.isAir()) {
+                            continue;
+                        }
+                        out.set(bx, by, bz, stampState);
+                        CompoundTag tag = src.blockEntity(lx, ly, lz);
+                        if (tag != null && !stampState.isAir()
+                                && (stampState.hasBlockEntity() || ModCompatRegistry.hasCompatData(tag))) {
+                            out.putBlockEntity(bx, by, bz, tag.copy());
+                        } else {
+                            out.removeBlockEntity(bx, by, bz);
+                        }
+                    }
+                }
+            }
+            placed++;
+        }
+        if (skipped > 0) {
+            resultSummary = resultSummary + "（放 " + placed + " / 避让冲突 " + skipped + "）";
+        }
+        return out;
     }
 
     private PalettedVolume<BlockState, CompoundTag> composePasteAfterVolume() {
@@ -686,7 +1000,8 @@ public final class WorldEditJob {
             if (planarizeSpec != null) {
                 CompoundTag oldBeTag = beforeVolume.blockEntity(lx, ly, lz);
                 changed = oldState != targetState || !Objects.equals(oldBeTag, targetBeTag);
-            } else if (pasteSpec != null || (replayRecord != null && replayRecord.sourceBeforeVolume() != null)) {
+            } else if (pasteSpec != null || sparseBlockSpec != null || multiStampSpec != null
+                    || (replayRecord != null && replayRecord.sourceBeforeVolume() != null)) {
                 CompoundTag oldBeTag = (!undo && inClearedSource)
                         ? null
                         : (undo ? afterVolume.blockEntity(lx, ly, lz) : beforeVolume.blockEntity(lx, ly, lz));
@@ -860,11 +1175,27 @@ public final class WorldEditJob {
                 }
             }
         }
-        // Always include the outer 1-block boundary shell around affected boxes when anything changed or connected.
+        // Always include the outer 1-block boundary shell around affected boxes (or sparse positions).
         if (affectedBlocks > 0 || !lifecyclePositions.isEmpty()) {
-            addBoxOuterShell(shell, box);
-            if (clearSourceBox != null) {
-                addBoxOuterShell(shell, clearSourceBox);
+            if (touchedPositions != null) {
+                Set<Long> touchedSet = new LinkedHashSet<>(touchedPositions.length);
+                for (long packed : touchedPositions) {
+                    touchedSet.add(packed);
+                }
+                for (long packed : touchedPositions) {
+                    BlockPos pos = BlockPos.of(packed);
+                    for (Direction dir : DIRECTIONS) {
+                        BlockPos nb = pos.relative(dir);
+                        if (!level.isOutsideBuildHeight(nb) && !touchedSet.contains(nb.asLong())) {
+                            shell.add(nb);
+                        }
+                    }
+                }
+            } else {
+                addBoxOuterShell(shell, box);
+                if (clearSourceBox != null) {
+                    addBoxOuterShell(shell, clearSourceBox);
+                }
             }
         }
         boundaryShellPositions.addAll(shell);
@@ -1055,7 +1386,7 @@ public final class WorldEditJob {
         long bytes = 0L;
         if (replayRecord == null && beforeVolume != null && afterVolume != null) {
             txId = ServerHistoryStore.nextTxId();
-            bytes = BlockEditRecord.estimateBytes(beforeVolume, afterVolume, sourceBeforeVolume);
+            bytes = BlockEditRecord.estimateBytes(beforeVolume, afterVolume, sourceBeforeVolume, touchedPositions);
             BlockEditRecord record = new BlockEditRecord(
                     txId,
                     level.dimension().identifier().toString(),
@@ -1065,7 +1396,8 @@ public final class WorldEditJob {
                     clearSourceBox,
                     sourceBeforeVolume,
                     resultSummary,
-                    bytes);
+                    bytes,
+                    touchedPositions);
             ServerHistoryStore.put(context.playerId(), record);
         }
         finished = true;

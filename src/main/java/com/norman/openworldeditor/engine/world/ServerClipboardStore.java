@@ -36,6 +36,7 @@ public final class ServerClipboardStore {
     }
 
     private static final Map<UUID, ClipboardEntry> CLIPBOARDS = new HashMap<>();
+    private static final Map<UUID, ClipboardEntry> PLACEMENT_BLUEPRINTS = new HashMap<>();
 
     private ServerClipboardStore() {
     }
@@ -48,11 +49,21 @@ public final class ServerClipboardStore {
         return Optional.ofNullable(CLIPBOARDS.get(playerId));
     }
 
+    public static void putPlacementBlueprint(UUID playerId, ClipboardEntry entry) {
+        PLACEMENT_BLUEPRINTS.put(playerId, entry);
+    }
+
+    public static Optional<ClipboardEntry> findPlacementBlueprint(UUID playerId) {
+        return Optional.ofNullable(PLACEMENT_BLUEPRINTS.get(playerId));
+    }
+
     public static void clearPlayer(UUID playerId) {
         CLIPBOARDS.remove(playerId);
+        PLACEMENT_BLUEPRINTS.remove(playerId);
     }
 
     public static void clearAll() {
         CLIPBOARDS.clear();
+        PLACEMENT_BLUEPRINTS.clear();
     }
 }

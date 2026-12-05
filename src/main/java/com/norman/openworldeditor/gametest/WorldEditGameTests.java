@@ -111,6 +111,10 @@ public final class WorldEditGameTests {
             fnKey("ntm_next_live_rbmk_compat");
     private static final ResourceKey<Consumer<GameTestHelper>> NTM_NEXT_LIVE_COMPRESSOR_FN =
             fnKey("ntm_next_live_compressor_inventory_and_undo");
+    private static final ResourceKey<Consumer<GameTestHelper>> SPARSE_BLOCKS_AND_PIPE_ROUTE_FN =
+            fnKey("sparse_blocks_and_ntm_pipe_route_undo");
+    private static final ResourceKey<Consumer<GameTestHelper>> BLUEPRINT_MULTI_STAMP_CONFLICT_FN =
+            fnKey("blueprint_multi_stamp_conflict_and_force_place");
 
     static {
         TEST_FUNCTIONS.register(LARGE_FILL_AND_UNDO_FN.identifier().getPath(),
@@ -137,6 +141,10 @@ public final class WorldEditGameTests {
                 () -> WorldEditGameTests::ntmNextLiveRbmkCompat);
         TEST_FUNCTIONS.register(NTM_NEXT_LIVE_COMPRESSOR_FN.identifier().getPath(),
                 () -> WorldEditGameTests::ntmNextLiveCompressorInventoryAndUndo);
+        TEST_FUNCTIONS.register(SPARSE_BLOCKS_AND_PIPE_ROUTE_FN.identifier().getPath(),
+                () -> WorldEditGameTests::sparseBlocksAndNtmPipeRouteUndo);
+        TEST_FUNCTIONS.register(BLUEPRINT_MULTI_STAMP_CONFLICT_FN.identifier().getPath(),
+                () -> WorldEditGameTests::blueprintMultiStampConflictAndForcePlace);
     }
 
     private WorldEditGameTests() {
@@ -166,6 +174,8 @@ public final class WorldEditGameTests {
         registerFunctionTest(event, NTM_NEXT_LIVE_COMPAT_FN, data);
         registerFunctionTest(event, NTM_NEXT_LIVE_RBMK_COMPAT_FN, data);
         registerFunctionTest(event, NTM_NEXT_LIVE_COMPRESSOR_FN, data);
+        registerFunctionTest(event, SPARSE_BLOCKS_AND_PIPE_ROUTE_FN, data);
+        registerFunctionTest(event, BLUEPRINT_MULTI_STAMP_CONFLICT_FN, data);
     }
 
     private static void registerFunctionTest(
@@ -1948,5 +1958,233 @@ public final class WorldEditGameTests {
         List<ItemEntity> drops = level.getEntitiesOfClass(ItemEntity.class, bounds);
         helper.assertTrue(drops.isEmpty(),
                 "Expected 0 item drops " + context + ", found " + drops.size());
+    }
+
+    private static void sparseBlocksAndNtmPipeRouteUndo(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ExecutionContext ctx = ExecutionContext.creative(playerId);
+        BlockPos origin = helper.absolutePos(new BlockPos(2, 2, 2));
+
+        BlockPos obstacle = origin.offset(2, 0, 0);
+        level.setBlock(obstacle, Blocks.GRANITE.defaultBlockState(), Block.UPDATE_ALL);
+
+        List<BlockPos> route = List.of(
+                origin,
+                origin.offset(1, 0, 0),
+                obstacle,
+                origin.offset(2, 0, 1),
+                origin.offset(2, 0, 2));
+
+        AtomicReference<JobOutcome> nonForceRef = new AtomicReference<>();
+        EditTaskScheduler.enqueueSparseBlocks(ctx, level, route, Blocks.STONE.defaultBlockState(),
+                null, false, "sparse-nonforce",
+                (ok, txId, aff, bytes, msg) -> nonForceRef.set(new JobOutcome(ok, txId, aff, msg)));
+
+        AtomicReference<JobOutcome> undo1Ref = new AtomicReference<>();
+        AtomicReference<JobOutcome> forceRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> undo2Ref = new AtomicReference<>();
+        AtomicReference<JobOutcome> ntmRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> ntmUndoRef = new AtomicReference<>();
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(nonForceRef.get() != null, "non-force sparse job finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(nonForceRef.get().success(), "non-force sparse failed");
+                    helper.assertTrue(level.getBlockState(origin).is(Blocks.STONE), "origin should be stone");
+                    helper.assertTrue(level.getBlockState(obstacle).is(Blocks.GRANITE),
+                            "non-force should preserve existing granite obstacle");
+                    helper.assertTrue(level.getBlockState(origin.offset(2, 0, 2)).is(Blocks.STONE),
+                            "route end should be stone");
+
+                    BlockEditRecord rec = ServerHistoryStore.find(playerId, nonForceRef.get().txId()).orElseThrow();
+                    helper.assertTrue(rec.touchedPositions() != null && rec.touchedPositions().length == 5,
+                            "sparse record should retain touchedPositions");
+                    EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(rec), true,
+                            (ok, txId, aff, bytes, msg) -> undo1Ref.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(undo1Ref.get() != null, "sparse undo1 finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(level.getBlockState(origin).isAir(), "undo should clear origin");
+                    helper.assertTrue(level.getBlockState(obstacle).is(Blocks.GRANITE), "obstacle intact after undo");
+                    EditTaskScheduler.enqueueSparseBlocks(ctx, level, route, Blocks.STONE.defaultBlockState(),
+                            null, true, "sparse-force",
+                            (ok, txId, aff, bytes, msg) -> forceRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(forceRef.get() != null, "force sparse job finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(level.getBlockState(obstacle).is(Blocks.STONE),
+                            "forcePlace=true should overwrite granite");
+                    BlockEditRecord rec = ServerHistoryStore.find(playerId, forceRef.get().txId()).orElseThrow();
+                    EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(rec), true,
+                            (ok, txId, aff, bytes, msg) -> undo2Ref.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(undo2Ref.get() != null, "force sparse undo finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(level.getBlockState(obstacle).is(Blocks.GRANITE),
+                            "undo of forcePlace should restore granite");
+                    if (!ModList.get().isLoaded("hbm")) {
+                        ServerHistoryStore.clearPlayer(playerId);
+                        helper.succeed();
+                        return;
+                    }
+                    try {
+                        Block fluidPipe = BuiltInRegistries.BLOCK.getValue(
+                                Identifier.fromNamespaceAndPath("hbm", "fluid_pipe"));
+                        BlockPos seedPos = origin.offset(0, 2, 0);
+                        level.setBlock(seedPos, fluidPipe.defaultBlockState(), Block.UPDATE_ALL);
+                        Class<?> cPipe = Class.forName("com.hbm.blocks.network.FluidPipeBlock");
+                        var mRetypeNode = cPipe.getMethod("retypeNode", ServerLevel.class, long.class, Fluid.class);
+                        mRetypeNode.invoke(null, level, seedPos.asLong(), Fluids.WATER);
+
+                        CompoundTag clientTag = ModCompatRegistry.captureClientFillData(
+                                level, seedPos, level.getBlockState(seedPos));
+                        CompoundTag serverTag = ModCompatRegistry.sanitizeFillCompatTag(
+                                fluidPipe.defaultBlockState(), clientTag);
+                        level.setBlock(seedPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+
+                        List<BlockPos> pipeRoute = List.of(
+                                origin.offset(0, 2, 0),
+                                origin.offset(1, 2, 0),
+                                origin.offset(2, 2, 0),
+                                origin.offset(2, 2, 1));
+                        EditTaskScheduler.enqueueSparseBlocks(ctx, level, pipeRoute,
+                                fluidPipe.defaultBlockState(), serverTag, false, "ntm-pipe-route",
+                                (ok, txId, aff, bytes, msg) -> ntmRef.set(new JobOutcome(ok, txId, aff, msg)));
+                    } catch (Throwable t) {
+                        helper.fail("Failed NTM pipe route setup: " + t);
+                    }
+                })
+                .thenWaitUntil(() -> helper.assertTrue(!ModList.get().isLoaded("hbm") || ntmRef.get() != null,
+                        "NTM pipe route finish"))
+                .thenExecute(() -> {
+                    if (!ModList.get().isLoaded("hbm")) {
+                        return;
+                    }
+                    try {
+                        Class<?> cPipe = Class.forName("com.hbm.blocks.network.FluidPipeBlock");
+                        var mPipeFluidAt = cPipe.getMethod("pipeFluidAt", LevelReader.class, BlockPos.class);
+                        BlockPos corner = origin.offset(2, 2, 0);
+                        Fluid cornerFluid = (Fluid) mPipeFluidAt.invoke(null, level, corner);
+                        helper.assertTrue(cornerFluid == Fluids.WATER,
+                                "Expected WATER at routed pipe corner, got " + cornerFluid);
+                        BlockEditRecord rec = ServerHistoryStore.find(playerId, ntmRef.get().txId()).orElseThrow();
+                        EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(rec), true,
+                                (ok, txId, aff, bytes, msg) -> ntmUndoRef.set(new JobOutcome(ok, txId, aff, msg)));
+                    } catch (Throwable t) {
+                        helper.fail("Failed NTM pipe route verification: " + t);
+                    }
+                })
+                .thenWaitUntil(() -> helper.assertTrue(!ModList.get().isLoaded("hbm") || ntmUndoRef.get() != null,
+                        "NTM pipe undo finish"))
+                .thenExecute(() -> {
+                    if (ModList.get().isLoaded("hbm")) {
+                        helper.assertTrue(level.getBlockState(origin.offset(2, 2, 0)).isAir(),
+                                "NTM pipe route undo should clear corner");
+                    }
+                    ServerHistoryStore.clearPlayer(playerId);
+                })
+                .thenSucceed();
+    }
+
+    private static void blueprintMultiStampConflictAndForcePlace(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ExecutionContext ctx = ExecutionContext.creative(playerId);
+        BlockPos baseOrigin = helper.absolutePos(new BlockPos(2, 2, 2));
+
+        // Build a 2x2x2 stamp: stone base at (0,0,0), chest with 5 diamonds at (1,0,0), air at (0,1,0)
+        PalettedVolume<BlockState, CompoundTag> stamp = PalettedVolume.empty(
+                2, 2, 2, Blocks.AIR.defaultBlockState());
+        stamp.set(0, 0, 0, Blocks.STONE.defaultBlockState());
+        stamp.set(1, 0, 0, Blocks.CHEST.defaultBlockState());
+        CompoundTag chestTag = new CompoundTag();
+        chestTag.putString("id", "minecraft:chest");
+        net.minecraft.nbt.ListTag items = new net.minecraft.nbt.ListTag();
+        CompoundTag slot0 = new CompoundTag();
+        slot0.putByte("Slot", (byte) 0);
+        slot0.putString("id", "minecraft:diamond");
+        slot0.putInt("count", 5);
+        items.add(slot0);
+        chestTag.put("Items", items);
+        stamp.putBlockEntity(1, 0, 0, chestTag);
+
+        BlockPos stamp1 = baseOrigin;
+        BlockPos stamp2 = baseOrigin.offset(3, 0, 0);
+        // Obstacle inside stamp2's stone cell (3, 0, 0)
+        level.setBlock(stamp2, Blocks.GRANITE.defaultBlockState(), Block.UPDATE_ALL);
+
+        AtomicReference<JobOutcome> nonForceRef = new AtomicReference<>();
+        EditTaskScheduler.enqueueBlueprintStamps(ctx, level, List.of(stamp1, stamp2),
+                stamp, false, false, "stamps-nonforce",
+                (ok, txId, aff, bytes, msg) -> nonForceRef.set(new JobOutcome(ok, txId, aff, msg)));
+
+        AtomicReference<JobOutcome> undo1Ref = new AtomicReference<>();
+        AtomicReference<JobOutcome> protectAirRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> forceRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> undo2Ref = new AtomicReference<>();
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(nonForceRef.get() != null, "stamp non-force finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(nonForceRef.get().success(), "stamp non-force failed");
+                    helper.assertTrue(level.getBlockState(stamp1).is(Blocks.STONE),
+                            "clear stamp1 should be placed");
+                    assertChestItemCount(helper, level, stamp1.offset(1, 0, 0), Items.DIAMOND, 5);
+                    helper.assertTrue(level.getBlockState(stamp2).is(Blocks.GRANITE),
+                            "conflicting stamp2 obstacle should remain");
+                    helper.assertTrue(level.getBlockState(stamp2.offset(1, 0, 0)).isAir(),
+                            "conflicting stamp2 must be skipped as a whole (no half-placed chest)");
+
+                    BlockEditRecord rec = ServerHistoryStore.find(playerId, nonForceRef.get().txId()).orElseThrow();
+                    EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(rec), true,
+                            (ok, txId, aff, bytes, msg) -> undo1Ref.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(undo1Ref.get() != null, "stamp undo1 finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(level.getBlockState(stamp1).isAir(), "undo should clear stamp1");
+                    // Place obstacle inside stamp1's blueprint air cell (0,1,0)
+                    level.setBlock(stamp1.offset(0, 1, 0), Blocks.OAK_PLANKS.defaultBlockState(), Block.UPDATE_ALL);
+                    EditTaskScheduler.enqueueBlueprintStamps(ctx, level, List.of(stamp1),
+                            stamp, true, false, "stamps-protect-air",
+                            (ok, txId, aff, bytes, msg) -> protectAirRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(protectAirRef.get() != null, "protect-air finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(level.getBlockState(stamp1).isAir(),
+                            "protectBlueprintAir=true + forcePlace=false should skip stamp1 due to planks in air cell");
+                    helper.assertTrue(level.getBlockState(stamp1.offset(0, 1, 0)).is(Blocks.OAK_PLANKS),
+                            "planks should remain untouched");
+                    EditTaskScheduler.enqueueBlueprintStamps(ctx, level, List.of(stamp1, stamp2),
+                            stamp, true, true, "stamps-force",
+                            (ok, txId, aff, bytes, msg) -> forceRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(forceRef.get() != null, "stamp force finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(level.getBlockState(stamp1).is(Blocks.STONE), "force stamp1 placed");
+                    helper.assertTrue(level.getBlockState(stamp1.offset(0, 1, 0)).isAir(),
+                            "protectBlueprintAir=true + forcePlace=true should clear planks to air");
+                    helper.assertTrue(level.getBlockState(stamp2).is(Blocks.STONE), "force stamp2 placed");
+                    assertChestItemCount(helper, level, stamp2.offset(1, 0, 0), Items.DIAMOND, 5);
+
+                    BlockEditRecord rec = ServerHistoryStore.find(playerId, forceRef.get().txId()).orElseThrow();
+                    EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(rec), true,
+                            (ok, txId, aff, bytes, msg) -> undo2Ref.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(undo2Ref.get() != null, "stamp undo2 finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(level.getBlockState(stamp1.offset(0, 1, 0)).is(Blocks.OAK_PLANKS),
+                            "undo of force stamps should restore planks");
+                    helper.assertTrue(level.getBlockState(stamp2).is(Blocks.GRANITE),
+                            "undo of force stamps should restore granite");
+                    helper.assertTrue(level.getBlockState(stamp2.offset(1, 0, 0)).isAir(),
+                            "undo of force stamps should clear stamp2 chest");
+                    assertNoItemDrops(helper, level,
+                            new BlockBox(baseOrigin.getX(), baseOrigin.getY(), baseOrigin.getZ(),
+                                    baseOrigin.getX() + 5, baseOrigin.getY() + 2, baseOrigin.getZ() + 2),
+                            "during blueprint multi-stamp undo");
+                    ServerHistoryStore.clearPlayer(playerId);
+                })
+                .thenSucceed();
     }
 }

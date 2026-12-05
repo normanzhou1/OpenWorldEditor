@@ -14,7 +14,7 @@ import net.minecraft.resources.Identifier;
 public final class EditorProtocol {
 
     /** Bumped whenever the payload set or any field layout changes. */
-    public static final int VERSION = 9;
+    public static final int VERSION = 10;
 
     public static final Identifier ENTER_EDITOR =
             Identifier.fromNamespaceAndPath("openworldeditor", "enter_editor");
@@ -53,6 +53,12 @@ public final class EditorProtocol {
     /** C2S: upload chunked serialized {@code .indbp} blueprint bytes to become active clipboard. */
     public static final Identifier UPLOAD_BLUEPRINT =
             Identifier.fromNamespaceAndPath("openworldeditor", "upload_blueprint");
+    /** C2S: place a sparse list of blocks (placement brush or pipe route segment) as one 2PC transaction. */
+    public static final Identifier PLACE_BLOCKS =
+            Identifier.fromNamespaceAndPath("openworldeditor", "place_blocks");
+    /** C2S: place one or more tiled blueprint stamps in a single atomic 2PC transaction. */
+    public static final Identifier PLACE_BLUEPRINT_STROKE =
+            Identifier.fromNamespaceAndPath("openworldeditor", "place_blueprint_stroke");
     /** S2C: the authoritative selection box (or a refusal reason). */
     public static final Identifier SELECTION_STATE =
             Identifier.fromNamespaceAndPath("openworldeditor", "selection_state");

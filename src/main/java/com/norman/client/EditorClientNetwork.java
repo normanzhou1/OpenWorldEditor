@@ -19,6 +19,8 @@ import com.norman.openworldeditor.network.protocol.ExitEditorPayload;
 import com.norman.openworldeditor.network.protocol.FillSelectionPayload;
 import com.norman.openworldeditor.network.protocol.HistoryReplayPayload;
 import com.norman.openworldeditor.network.protocol.PasteClipboardPayload;
+import com.norman.openworldeditor.network.protocol.PlaceBlueprintStrokePayload;
+import com.norman.openworldeditor.network.protocol.PlaceBlocksPayload;
 import com.norman.openworldeditor.network.protocol.PlanarizePayload;
 import com.norman.openworldeditor.network.protocol.SelectionBoxPayload;
 import com.norman.openworldeditor.network.protocol.SelectionCornerPayload;
@@ -165,6 +167,11 @@ public final class EditorClientNetwork {
 
     /** Uploads serialized {@code .indbp} bytes in chunks so the server holds the loaded blueprint. */
     public static void uploadBlueprint(String name, byte[] bytes) {
+        uploadBlueprint(name, bytes, false);
+    }
+
+    /** Uploads serialized {@code .indbp} bytes to either the clipboard or placement blueprint slot. */
+    public static void uploadBlueprint(String name, byte[] bytes, boolean placementSlot) {
         if (Minecraft.getInstance().getConnection() == null || bytes == null || bytes.length == 0) {
             return;
         }
@@ -176,7 +183,37 @@ public final class EditorClientNetwork {
             int to = Math.min(bytes.length, from + maxChunk);
             byte[] slice = Arrays.copyOfRange(bytes, from, to);
             ClientPacketDistributor.sendToServer(new UploadBlueprintPayload(
-                    transferId, i, chunkCount, name, slice));
+                    transferId, i, chunkCount, name, slice, placementSlot));
         }
+    }
+
+    /** Sends a sparse block placement batch (placement brush or pipe route segment). */
+    public static void sendPlaceBlocks(
+            BlockStateId stateId,
+            byte[] compatData,
+            long[] packedPositions,
+            boolean forcePlace,
+            String summary) {
+        if (Minecraft.getInstance().getConnection() == null || packedPositions == null || packedPositions.length == 0) {
+            return;
+        }
+        ClientPacketDistributor.sendToServer(new PlaceBlocksPayload(
+                stateId, compatData, packedPositions, forcePlace, summary));
+    }
+
+    /** Sends a multi-stamp blueprint brush stroke. */
+    public static void sendPlaceBlueprintStroke(
+            long[] packedOrigins,
+            MirrorAxis mirror,
+            Rotation90 rotation,
+            boolean protectBlueprintAir,
+            boolean forcePlace,
+            boolean smartCopy,
+            boolean usePlacementSlot) {
+        if (Minecraft.getInstance().getConnection() == null || packedOrigins == null || packedOrigins.length == 0) {
+            return;
+        }
+        ClientPacketDistributor.sendToServer(new PlaceBlueprintStrokePayload(
+                packedOrigins, mirror, rotation, protectBlueprintAir, forcePlace, smartCopy, usePlacementSlot));
     }
 }

@@ -116,6 +116,36 @@ public final class EditTaskScheduler {
         enqueue(context.playerId(), job);
     }
 
+    /** Enqueues a sparse-position block placement transaction (brush stroke or pipe route). */
+    public static void enqueueSparseBlocks(
+            ExecutionContext context,
+            ServerLevel level,
+            List<BlockPos> positions,
+            BlockState targetState,
+            CompoundTag compatTag,
+            boolean forcePlace,
+            String summary,
+            WorldEditJob.CompletionListener listener) {
+        WorldEditJob job = WorldEditJob.forSparseBlocks(
+                context, level, positions, targetState, compatTag, forcePlace, summary, listener);
+        enqueue(context.playerId(), job);
+    }
+
+    /** Enqueues a multi-stamp blueprint brush stroke transaction. */
+    public static void enqueueBlueprintStamps(
+            ExecutionContext context,
+            ServerLevel level,
+            List<BlockPos> origins,
+            PalettedVolume<BlockState, CompoundTag> stampVolume,
+            boolean protectBlueprintAir,
+            boolean forcePlace,
+            String summary,
+            WorldEditJob.CompletionListener listener) {
+        WorldEditJob job = WorldEditJob.forBlueprintStamps(
+                context, level, origins, stampVolume, protectBlueprintAir, forcePlace, summary, listener);
+        enqueue(context.playerId(), job);
+    }
+
     /** Enqueues a pre-built job (used by automated GameTests verifying fault rollback). */
     public static void enqueueCustomJob(WorldEditJob job) {
         enqueue(job.context().playerId(), job);

@@ -19,7 +19,8 @@ public record BlockEditRecord(
         BlockBox clearSourceBox,
         PalettedVolume<BlockState, CompoundTag> sourceBeforeVolume,
         String summary,
-        long approxBytes) {
+        long approxBytes,
+        long[] touchedPositions) {
 
     public BlockEditRecord(
             long txId,
@@ -29,14 +30,28 @@ public record BlockEditRecord(
             PalettedVolume<BlockState, CompoundTag> afterVolume,
             String summary,
             long approxBytes) {
-        this(txId, dimension, box, beforeVolume, afterVolume, null, null, summary, approxBytes);
+        this(txId, dimension, box, beforeVolume, afterVolume, null, null, summary, approxBytes, null);
+    }
+
+    public BlockEditRecord(
+            long txId,
+            String dimension,
+            BlockBox box,
+            PalettedVolume<BlockState, CompoundTag> beforeVolume,
+            PalettedVolume<BlockState, CompoundTag> afterVolume,
+            BlockBox clearSourceBox,
+            PalettedVolume<BlockState, CompoundTag> sourceBeforeVolume,
+            String summary,
+            long approxBytes) {
+        this(txId, dimension, box, beforeVolume, afterVolume, clearSourceBox, sourceBeforeVolume,
+                summary, approxBytes, null);
     }
 
     /** Estimates heap usage (bytes) for bounded memory eviction. */
     public static long estimateBytes(
             PalettedVolume<BlockState, CompoundTag> before,
             PalettedVolume<BlockState, CompoundTag> after) {
-        return estimateBytes(before, after, null);
+        return estimateBytes(before, after, null, null);
     }
 
     /** Estimates heap usage (bytes) across primary and optional move-source snapshots. */
@@ -44,10 +59,20 @@ public record BlockEditRecord(
             PalettedVolume<BlockState, CompoundTag> before,
             PalettedVolume<BlockState, CompoundTag> after,
             PalettedVolume<BlockState, CompoundTag> sourceBefore) {
+        return estimateBytes(before, after, sourceBefore, null);
+    }
+
+    /** Estimates heap usage (bytes) including optional sparse touched-positions array. */
+    public static long estimateBytes(
+            PalettedVolume<BlockState, CompoundTag> before,
+            PalettedVolume<BlockState, CompoundTag> after,
+            PalettedVolume<BlockState, CompoundTag> sourceBefore,
+            long[] touchedPositions) {
         long cells = (long) before.volume() + (long) after.volume()
                 + (sourceBefore == null ? 0L : sourceBefore.volume());
         long blockEntities = (long) before.blockEntityCount() + (long) after.blockEntityCount()
                 + (sourceBefore == null ? 0L : sourceBefore.blockEntityCount());
-        return cells * 4L + blockEntities * 512L + 256L;
+        long sparseBytes = touchedPositions == null ? 0L : touchedPositions.length * 8L;
+        return cells * 4L + blockEntities * 512L + sparseBytes + 256L;
     }
 }

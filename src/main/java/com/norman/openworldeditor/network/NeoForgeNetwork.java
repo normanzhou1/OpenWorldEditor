@@ -32,6 +32,8 @@ import com.norman.openworldeditor.network.protocol.ExitEditorPayload;
 import com.norman.openworldeditor.network.protocol.FillSelectionPayload;
 import com.norman.openworldeditor.network.protocol.HistoryReplayPayload;
 import com.norman.openworldeditor.network.protocol.PasteClipboardPayload;
+import com.norman.openworldeditor.network.protocol.PlaceBlueprintStrokePayload;
+import com.norman.openworldeditor.network.protocol.PlaceBlocksPayload;
 import com.norman.openworldeditor.network.protocol.PlanarizePayload;
 import com.norman.openworldeditor.network.protocol.SelectionBoxPayload;
 import com.norman.openworldeditor.network.protocol.SelectionCornerPayload;
@@ -148,6 +150,10 @@ public final class NeoForgeNetwork {
                 (payload, context) -> context.enqueueWork(() -> handlePasteClipboard(context, payload)));
         registrar.playToServer(UploadBlueprintPayload.TYPE, UploadBlueprintPayload.CODEC,
                 (payload, context) -> context.enqueueWork(() -> handleUploadBlueprint(context, payload)));
+        registrar.playToServer(PlaceBlocksPayload.TYPE, PlaceBlocksPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> handlePlaceBlocks(context, payload)));
+        registrar.playToServer(PlaceBlueprintStrokePayload.TYPE, PlaceBlueprintStrokePayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> handlePlaceBlueprintStroke(context, payload)));
 
         registrar.playToClient(EditorStatePayload.TYPE, EditorStatePayload.CODEC,
                 (payload, context) -> context.enqueueWork(() -> handleClientEditorState(payload)));
@@ -682,14 +688,166 @@ public final class NeoForgeNetwork {
         try {
             Blueprint bp = BlueprintCodec.read(assembled.toByteArray());
             PalettedVolume<BlockState, CompoundTag> live = BlockStateTransformHelper.fromBlueprint(bp);
-            ServerClipboardStore.put(player.getUUID(), new ServerClipboardStore.ClipboardEntry(
-                    live, null, session.dimension(), bp.metadata().name(), bp.metadata().copyStrategy()));
+            ServerClipboardStore.ClipboardEntry entry = new ServerClipboardStore.ClipboardEntry(
+                    live, null, session.dimension(), bp.metadata().name(), bp.metadata().copyStrategy());
+            if (payload.placementSlot()) {
+                ServerClipboardStore.putPlacementBlueprint(player.getUUID(), entry);
+            } else {
+                ServerClipboardStore.put(player.getUUID(), entry);
+            }
             ServerEditorSessions.touch(player.getUUID(), server.getTickCount());
         } catch (Exception e) {
             LOGGER.warn("Invalid uploaded blueprint from {}: {}", player.getUUID(), e.getMessage());
             PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
                     0L, false, false, 0, 0L, "蓝图上传解析失败: " + e.getMessage()));
         }
+    }
+
+    private static void handlePlaceBlocks(IPayloadContext context, PlaceBlocksPayload payload) {
+        if (!(context.player() instanceof ServerPlayer player)) {
+            return;
+        }
+        MinecraftServer server = player.level().getServer();
+        if (server == null) {
+            return;
+        }
+        EditorSession session = requireActiveSession(player, server);
+        if (session == null || !ServerEditorSessions.mayEdit(player)) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, "Editor session or permission invalid"));
+            return;
+        }
+        Optional<BlockState> resolved = BlockStateCodecHelper.fromBlockStateId(payload.stateId());
+        if (resolved.isEmpty()) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, "Unknown block id: " + payload.stateId().id()));
+            return;
+        }
+        long[] packed = payload.packedPositions();
+        List<BlockPos> positions = new ArrayList<>(packed.length);
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        for (long p : packed) {
+            BlockPos pos = BlockPos.of(p);
+            positions.add(pos);
+            minX = Math.min(minX, pos.getX());
+            minY = Math.min(minY, pos.getY());
+            minZ = Math.min(minZ, pos.getZ());
+            maxX = Math.max(maxX, pos.getX());
+            maxY = Math.max(maxY, pos.getY());
+            maxZ = Math.max(maxZ, pos.getZ());
+        }
+        BlockBox bounds = new BlockBox(minX, minY, minZ, maxX, maxY, maxZ);
+        if (bounds.volume() <= SelectionLimits.DEFAULT.maxBlocks()) {
+            Optional<String> refusal = SelectionLimits.DEFAULT.validate(bounds);
+            if (refusal.isPresent()) {
+                PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                        0L, false, false, 0, 0L, refusal.get()));
+                return;
+            }
+        }
+        BlockState targetState = resolved.get();
+        Optional<String> compatRefusal = ModCompatRegistry.validateFillTarget(targetState, bounds);
+        if (compatRefusal.isPresent()) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, compatRefusal.get()));
+            return;
+        }
+        CompoundTag rawCompat = null;
+        if (payload.compatData().length > 0) {
+            try {
+                rawCompat = NbtSanitizer.decodeTag(payload.compatData());
+            } catch (RuntimeException ex) {
+                LOGGER.warn("Ignoring malformed place compat data from {}: {}", player.getUUID(), ex.getMessage());
+            }
+        }
+        CompoundTag compatTag = ModCompatRegistry.sanitizeFillCompatTag(targetState, rawCompat);
+        String summary = payload.summary().isBlank()
+                ? String.format("放置 %d 格 %s", positions.size(),
+                        ModCompatRegistry.formatPaletteLabel(targetState, compatTag).getString())
+                : payload.summary();
+
+        ServerEditorSessions.touch(player.getUUID(), server.getTickCount());
+        ExecutionContext execCtx = ExecutionContext.creative(player.getUUID());
+        EditTaskScheduler.enqueueSparseBlocks(
+                execCtx, player.level(), positions, targetState, compatTag, payload.forcePlace(), summary,
+                (success, txId, affected, approxBytes, message) ->
+                        PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                                txId, success, false, affected, approxBytes, message)));
+    }
+
+    private static void handlePlaceBlueprintStroke(
+            IPayloadContext context, PlaceBlueprintStrokePayload payload) {
+        if (!(context.player() instanceof ServerPlayer player)) {
+            return;
+        }
+        MinecraftServer server = player.level().getServer();
+        if (server == null) {
+            return;
+        }
+        EditorSession session = requireActiveSession(player, server);
+        if (session == null || !ServerEditorSessions.mayEdit(player)) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, "Editor session or permission invalid"));
+            return;
+        }
+        ServerClipboardStore.ClipboardEntry entry = payload.usePlacementSlot()
+                ? ServerClipboardStore.findPlacementBlueprint(player.getUUID()).orElse(null)
+                : ServerClipboardStore.find(player.getUUID()).orElse(null);
+        if (entry == null) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, "服务端未找到已导入的放置蓝图"));
+            return;
+        }
+        HorizontalTransform tx = HorizontalTransform.of(payload.mirror(), payload.rotation());
+        CopyStrategy strategy = (!payload.smartCopy() && canUseFullData(player))
+                ? CopyStrategy.FULL_DATA
+                : CopyStrategy.SMART_COPY;
+        PalettedVolume<BlockState, CompoundTag> transformed;
+        try {
+            transformed = BlockStateTransformHelper.transformVolume(
+                    entry.volume(), tx, strategy, player.level().registryAccess());
+        } catch (RuntimeException e) {
+            LOGGER.warn("Placement blueprint transform failed for {}: {}", player.getUUID(), e.getMessage());
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, "变换蓝图失败: " + e.getMessage()));
+            return;
+        }
+        long[] packedOrigins = payload.packedOrigins();
+        List<BlockPos> origins = new ArrayList<>(packedOrigins.length);
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        for (long packed : packedOrigins) {
+            BlockPos o = BlockPos.of(packed);
+            origins.add(o);
+            minX = Math.min(minX, o.getX());
+            minY = Math.min(minY, o.getY());
+            minZ = Math.min(minZ, o.getZ());
+            maxX = Math.max(maxX, o.getX() + transformed.sizeX() - 1);
+            maxY = Math.max(maxY, o.getY() + transformed.sizeY() - 1);
+            maxZ = Math.max(maxZ, o.getZ() + transformed.sizeZ() - 1);
+        }
+        BlockBox bounds = new BlockBox(minX, minY, minZ, maxX, maxY, maxZ);
+        Optional<String> refusal = SelectionLimits.DEFAULT.validate(bounds);
+        if (refusal.isPresent()) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, refusal.get()));
+            return;
+        }
+        String summary = String.format("放置蓝图 %s ×%d", entry.name(), origins.size());
+        ServerEditorSessions.touch(player.getUUID(), server.getTickCount());
+        ExecutionContext execCtx = ExecutionContext.creative(player.getUUID());
+        EditTaskScheduler.enqueueBlueprintStamps(
+                execCtx,
+                player.level(),
+                origins,
+                transformed,
+                payload.protectBlueprintAir(),
+                payload.forcePlace(),
+                summary,
+                (success, txId, affected, approxBytes, message) ->
+                        PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                                txId, success, false, affected, approxBytes, message)));
     }
 
     private static void sendClipboardChunks(

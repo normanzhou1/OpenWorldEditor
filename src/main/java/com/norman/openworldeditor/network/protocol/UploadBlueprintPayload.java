@@ -15,7 +15,17 @@ public record UploadBlueprintPayload(
         int chunkIndex,
         int chunkCount,
         String name,
-        byte[] data) implements CustomPacketPayload {
+        byte[] data,
+        boolean placementSlot) implements CustomPacketPayload {
+
+    public UploadBlueprintPayload(
+            int transferId,
+            int chunkIndex,
+            int chunkCount,
+            String name,
+            byte[] data) {
+        this(transferId, chunkIndex, chunkCount, name, data, false);
+    }
 
     public UploadBlueprintPayload {
         if (chunkCount < 1 || chunkIndex < 0 || chunkIndex >= chunkCount) {
@@ -40,6 +50,7 @@ public record UploadBlueprintPayload(
                 buffer.writeUtf(p.name, ClipboardSyncPayload.MAX_NAME_LENGTH);
                 buffer.writeVarInt(p.data.length);
                 buffer.writeBytes(p.data);
+                buffer.writeBoolean(p.placementSlot);
             },
             buffer -> {
                 int transferId = buffer.readVarInt();
@@ -49,7 +60,8 @@ public record UploadBlueprintPayload(
                 int len = Math.max(0, Math.min(ClipboardSyncPayload.MAX_CHUNK_BYTES, buffer.readVarInt()));
                 byte[] data = new byte[len];
                 buffer.readBytes(data);
-                return new UploadBlueprintPayload(transferId, chunkIndex, chunkCount, name, data);
+                boolean placementSlot = buffer.readBoolean();
+                return new UploadBlueprintPayload(transferId, chunkIndex, chunkCount, name, data, placementSlot);
             });
 
     @Override
