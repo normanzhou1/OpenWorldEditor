@@ -49,6 +49,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.Half;
@@ -64,6 +65,7 @@ import net.neoforged.neoforge.registries.DeferredRegister;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -107,6 +109,8 @@ public final class WorldEditGameTests {
             fnKey("ntm_next_live_zirnox_and_pipe_compat");
     private static final ResourceKey<Consumer<GameTestHelper>> NTM_NEXT_LIVE_RBMK_COMPAT_FN =
             fnKey("ntm_next_live_rbmk_compat");
+    private static final ResourceKey<Consumer<GameTestHelper>> NTM_NEXT_LIVE_COMPRESSOR_FN =
+            fnKey("ntm_next_live_compressor_inventory_and_undo");
 
     static {
         TEST_FUNCTIONS.register(LARGE_FILL_AND_UNDO_FN.identifier().getPath(),
@@ -131,6 +135,8 @@ public final class WorldEditGameTests {
                 () -> WorldEditGameTests::ntmNextLiveZirnoxAndPipeCompat);
         TEST_FUNCTIONS.register(NTM_NEXT_LIVE_RBMK_COMPAT_FN.identifier().getPath(),
                 () -> WorldEditGameTests::ntmNextLiveRbmkCompat);
+        TEST_FUNCTIONS.register(NTM_NEXT_LIVE_COMPRESSOR_FN.identifier().getPath(),
+                () -> WorldEditGameTests::ntmNextLiveCompressorInventoryAndUndo);
     }
 
     private WorldEditGameTests() {
@@ -159,6 +165,7 @@ public final class WorldEditGameTests {
         registerFunctionTest(event, NTM_BULK_SANITIZER_AND_REGISTRY_FN, data);
         registerFunctionTest(event, NTM_NEXT_LIVE_COMPAT_FN, data);
         registerFunctionTest(event, NTM_NEXT_LIVE_RBMK_COMPAT_FN, data);
+        registerFunctionTest(event, NTM_NEXT_LIVE_COMPRESSOR_FN, data);
     }
 
     private static void registerFunctionTest(
@@ -1512,6 +1519,391 @@ public final class WorldEditGameTests {
                     .thenSucceed();
         } catch (ReflectiveOperationException e) {
             helper.fail("Reflection setup for RBMK GameTest failed: " + e);
+        }
+    }
+
+    private static void ntmNextLiveCompressorInventoryAndUndo(GameTestHelper helper) {
+        if (!ModList.get().isLoaded("hbm")) {
+            helper.succeed();
+            return;
+        }
+        Block compressorBlock = BuiltInRegistries.BLOCK.getOptional(
+                Identifier.fromNamespaceAndPath("hbm", "machine_compressor")).orElse(null);
+        Item upgradeItem = BuiltInRegistries.ITEM.getOptional(
+                Identifier.fromNamespaceAndPath("hbm", "upgrade_speed_1")).orElse(Items.REDSTONE);
+        Item batteryItem = BuiltInRegistries.ITEM.getOptional(
+                Identifier.fromNamespaceAndPath("hbm", "battery_creative")).orElse(Items.COPPER_INGOT);
+        Item fluidIdItem = BuiltInRegistries.ITEM.getOptional(
+                Identifier.fromNamespaceAndPath("hbm", "fluid_identifier_multi")).orElse(Items.IRON_INGOT);
+        helper.assertTrue(compressorBlock != null, "Expected hbm:machine_compressor to be registered");
+
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ServerHistoryStore.clearPlayer(playerId);
+
+        for (int dy = 2; dy <= 10; dy++) {
+            for (int dz = 0; dz <= 14; dz++) {
+                for (int dx = 0; dx <= 20; dx++) {
+                    level.setBlock(helper.absolutePos(new BlockPos(dx, dy, dz)),
+                            Blocks.AIR.defaultBlockState(), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+                }
+            }
+        }
+
+        BlockPos srcCorePos = helper.absolutePos(new BlockPos(3, 2, 3));
+        BlockPos copyDest = helper.absolutePos(new BlockPos(10, 2, 1));
+        BlockPos smartDest = helper.absolutePos(new BlockPos(10, 2, 8));
+        BlockPos moveDest = helper.absolutePos(new BlockPos(1, 2, 8));
+
+        try {
+            Class<?> cCore = Class.forName("com.hbm.blocks.multiblock.MultiblockCoreBlock");
+            Class<?> cSurface = Class.forName("com.hbm.blocks.multiblock.MultiblockSurface");
+            Class<?> cCompressorBe = Class.forName("com.hbm.blockentity.machine.PneumaticCompressorBlockEntity");
+            Class<?> cTank = Class.forName("com.hbm.inventory.fluid.tank.FluidTankNTM");
+
+            var mPlaceAssembled = cCore.getMethod(
+                    "placeAssembled", LevelAccessor.class, BlockPos.class, Direction.class);
+            var mOwnerOf = cCore.getMethod("ownerOf", net.minecraft.world.level.Level.class, BlockPos.class);
+            var mRigidBlocks = cSurface.getMethod(
+                    "rigidStructureBlocks", net.minecraft.world.level.Level.class, BlockPos.class);
+            var fPower = cCompressorBe.getField("power");
+            var fTanks = cCompressorBe.getField("tanks");
+            var mWithPressure = cTank.getMethod("withPressure", int.class);
+            var mSetTankType = cTank.getMethod("setTankType", Fluid.class);
+            var mSetFill = cTank.getMethod("setFill", long.class);
+            var mGetFill = cTank.getMethod("getFill");
+            var mGetPressure = cTank.getMethod("getPressure");
+
+            mPlaceAssembled.invoke(compressorBlock, level, srcCorePos, Direction.NORTH);
+            @SuppressWarnings("unchecked")
+            List<BlockPos> initialFootprint = (List<BlockPos>) mRigidBlocks.invoke(null, level, srcCorePos);
+            helper.assertTrue(initialFootprint.size() > 1,
+                    "Expected assembled compressor footprint to have dummy cells, got " + initialFootprint.size());
+
+            int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+            int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+            for (BlockPos p : initialFootprint) {
+                minX = Math.min(minX, p.getX());
+                minY = Math.min(minY, p.getY());
+                minZ = Math.min(minZ, p.getZ());
+                maxX = Math.max(maxX, p.getX());
+                maxY = Math.max(maxY, p.getY());
+                maxZ = Math.max(maxZ, p.getZ());
+            }
+            BlockBox srcBox = BlockBox.between(minX, minY, minZ, maxX, maxY, maxZ);
+            BlockPos overlapDest = new BlockPos(minX + 1, minY, minZ);
+            BlockPos srcCoreRel = srcCorePos.subtract(new BlockPos(minX, minY, minZ));
+            List<BlockPos> dummyOffsets = new ArrayList<>();
+            for (BlockPos p : initialFootprint) {
+                if (!p.equals(srcCorePos)) {
+                    dummyOffsets.add(p.subtract(srcCorePos));
+                }
+            }
+
+            BlockEntity srcBe = level.getBlockEntity(srcCorePos);
+            helper.assertTrue(cCompressorBe.isInstance(srcBe), "Expected PneumaticCompressorBlockEntity at " + srcCorePos);
+            ItemStack fluidIdStack = new ItemStack(fluidIdItem, 1);
+            Class<?> cRegHandle = Class.forName("com.hbm.registration.RegistryHandle");
+            Class<?> cDataComps = Class.forName("com.hbm.items.ModDataComponents");
+            Class<?> cFluidIdData = Class.forName("com.hbm.items.machine.FluidIdentifierData");
+            Object compHolder = cDataComps.getField("FLUID_IDENTIFIER").get(null);
+            @SuppressWarnings("unchecked")
+            var compType = (net.minecraft.core.component.DataComponentType<Object>)
+                    cRegHandle.getMethod("get").invoke(compHolder);
+            Object waterIdData = cFluidIdData.getConstructor(Fluid.class, Fluid.class)
+                    .newInstance(Fluids.WATER, Fluids.EMPTY);
+            fluidIdStack.set(compType, waterIdData);
+            Container srcContainer = (Container) srcBe;
+            srcContainer.setItem(0, fluidIdStack);
+            srcContainer.setItem(1, new ItemStack(batteryItem, 1));
+            srcContainer.setItem(2, new ItemStack(upgradeItem, 1));
+            fPower.setLong(srcBe, 75_000L);
+            Object[] srcTanks = (Object[]) fTanks.get(srcBe);
+            mWithPressure.invoke(srcTanks[0], 1);
+            mSetTankType.invoke(srcTanks[0], Fluids.WATER);
+            mSetFill.invoke(srcTanks[0], 500L);
+            mWithPressure.invoke(srcTanks[1], 2);
+            mSetTankType.invoke(srcTanks[1], Fluids.WATER);
+            mSetFill.invoke(srcTanks[1], 8_000L);
+            srcBe.setChanged();
+
+            Runnable assertCompressorFullState = () -> {
+                // Reused per-target via explicit call below.
+            };
+            assertCompressorFullState.run();
+
+            PalettedVolume<BlockState, CompoundTag> fullVol =
+                    WorldEditJob.captureSelection(level, srcBox, CopyStrategy.FULL_DATA);
+            PalettedVolume<BlockState, CompoundTag> smartVol =
+                    WorldEditJob.captureSelection(level, srcBox, CopyStrategy.SMART_COPY);
+
+            AtomicReference<JobOutcome> fullPasteRes = new AtomicReference<>();
+            AtomicReference<JobOutcome> smartPasteRes = new AtomicReference<>();
+            AtomicReference<JobOutcome> moveRes = new AtomicReference<>();
+            AtomicReference<JobOutcome> undoMoveRes = new AtomicReference<>();
+            AtomicReference<JobOutcome> overlapMoveRes = new AtomicReference<>();
+            AtomicReference<JobOutcome> undoOverlapRes = new AtomicReference<>();
+            AtomicReference<JobOutcome> partialMoveRes = new AtomicReference<>();
+            AtomicReference<JobOutcome> undoPartialRes = new AtomicReference<>();
+
+            EditTaskScheduler.enqueuePasteOrMove(
+                    ExecutionContext.creative(playerId),
+                    level,
+                    copyDest,
+                    fullVol,
+                    null,
+                    false,
+                    false,
+                    "gametest compressor full copy",
+                    (ok, txId, aff, bytes, msg) -> fullPasteRes.set(new JobOutcome(ok, txId, aff, msg)));
+
+            helper.startSequence()
+                    .thenWaitUntil(() -> {
+                        JobOutcome res = fullPasteRes.get();
+                        helper.assertTrue(res != null, "FULL_DATA compressor paste did not finish");
+                        helper.assertTrue(res.success(), "FULL_DATA compressor paste failed: " + res.message());
+
+                        BlockPos pastedCore = copyDest.offset(srcCoreRel);
+                        try {
+                            assertCompressorIntact(helper, level, pastedCore, compressorBlock,
+                                    fluidIdItem, batteryItem, upgradeItem, dummyOffsets,
+                                    mOwnerOf, fPower, fTanks, mGetFill, mGetPressure, "FULL_DATA copy");
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+
+                        EditTaskScheduler.enqueuePasteOrMove(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                smartDest,
+                                smartVol,
+                                null,
+                                false,
+                                false,
+                                "gametest compressor smart copy",
+                                (ok, txId, aff, bytes, msg) -> smartPasteRes.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome res = smartPasteRes.get();
+                        helper.assertTrue(res != null, "SMART_COPY compressor paste did not finish");
+                        helper.assertTrue(res.success(), "SMART_COPY compressor paste failed: " + res.message());
+
+                        BlockPos smartCore = smartDest.offset(srcCoreRel);
+                        BlockEntity be = level.getBlockEntity(smartCore);
+                        helper.assertTrue(be instanceof Container c
+                                        && c.getItem(0).isEmpty()
+                                        && c.getItem(1).isEmpty()
+                                        && c.getItem(2).isEmpty(),
+                                "Expected SMART_COPY to strip machine inventory items");
+                        try {
+                            helper.assertTrue(mOwnerOf.invoke(null, level, smartCore.offset(dummyOffsets.getFirst())) != null,
+                                    "SMART_COPY compressor dummy cell missing ownerOf");
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+
+                        // 3. Disjoint Move + Undo
+                        EditTaskScheduler.enqueuePasteOrMove(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                moveDest,
+                                fullVol,
+                                srcBox,
+                                false,
+                                false,
+                                "gametest compressor disjoint move",
+                                (ok, txId, aff, bytes, msg) -> moveRes.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome res = moveRes.get();
+                        helper.assertTrue(res != null, "Disjoint compressor move did not finish");
+                        helper.assertTrue(res.success(), "Disjoint compressor move failed: " + res.message());
+
+                        BlockPos movedCore = moveDest.offset(srcCoreRel);
+                        try {
+                            assertCompressorIntact(helper, level, movedCore, compressorBlock,
+                                    fluidIdItem, batteryItem, upgradeItem, dummyOffsets,
+                                    mOwnerOf, fPower, fTanks, mGetFill, mGetPressure, "disjoint move dest");
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+
+                        BlockEditRecord rec = ServerHistoryStore.find(playerId, res.txId()).orElse(null);
+                        helper.assertTrue(rec != null, "Missing disjoint compressor move record");
+                        EditTaskScheduler.enqueueReplayBatch(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                List.of(rec),
+                                true,
+                                (ok, txId, aff, bytes, msg) -> undoMoveRes.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome res = undoMoveRes.get();
+                        helper.assertTrue(res != null, "Disjoint compressor move undo did not finish");
+                        helper.assertTrue(res.success(), "Disjoint compressor move undo failed: " + res.message());
+                        try {
+                            assertCompressorIntact(helper, level, srcCorePos, compressorBlock,
+                                    fluidIdItem, batteryItem, upgradeItem, dummyOffsets,
+                                    mOwnerOf, fPower, fTanks, mGetFill, mGetPressure, "disjoint move undo");
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+
+                        // 4. Overlapping Move (+1 X, so srcBox overlaps destBox) + Undo
+                        PalettedVolume<BlockState, CompoundTag> overlapVol =
+                                WorldEditJob.captureSelection(level, srcBox, CopyStrategy.FULL_DATA);
+                        EditTaskScheduler.enqueuePasteOrMove(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                overlapDest,
+                                overlapVol,
+                                srcBox,
+                                false,
+                                false,
+                                "gametest compressor overlap move",
+                                (ok, txId, aff, bytes, msg) -> overlapMoveRes.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome res = overlapMoveRes.get();
+                        helper.assertTrue(res != null, "Overlap compressor move did not finish");
+                        helper.assertTrue(res.success(), "Overlap compressor move failed: " + res.message());
+                        BlockPos movedCore = overlapDest.offset(srcCoreRel);
+                        try {
+                            assertCompressorIntact(helper, level, movedCore, compressorBlock,
+                                    fluidIdItem, batteryItem, upgradeItem, dummyOffsets,
+                                    mOwnerOf, fPower, fTanks, mGetFill, mGetPressure, "overlap move dest");
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+
+                        BlockEditRecord rec = ServerHistoryStore.find(playerId, res.txId()).orElse(null);
+                        helper.assertTrue(rec != null, "Missing overlap compressor move record");
+                        EditTaskScheduler.enqueueReplayBatch(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                List.of(rec),
+                                true,
+                                (ok, txId, aff, bytes, msg) -> undoOverlapRes.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome res = undoOverlapRes.get();
+                        helper.assertTrue(res != null, "Overlap compressor move undo did not finish");
+                        helper.assertTrue(res.success(), "Overlap compressor move undo failed: " + res.message());
+                        try {
+                            assertCompressorIntact(helper, level, srcCorePos, compressorBlock,
+                                    fluidIdItem, batteryItem, upgradeItem, dummyOffsets,
+                                    mOwnerOf, fPower, fTanks, mGetFill, mGetPressure, "overlap move undo");
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+
+                        // 5. Partial selection around core (1x1x1 core-only move, leaving dummy cells outside clearSourceBox) + Undo
+                        BlockBox coreOnlyBox = BlockBox.between(
+                                srcCorePos.getX(), srcCorePos.getY(), srcCorePos.getZ(),
+                                srcCorePos.getX(), srcCorePos.getY(), srcCorePos.getZ());
+                        PalettedVolume<BlockState, CompoundTag> partialVol =
+                                WorldEditJob.captureSelection(level, coreOnlyBox, CopyStrategy.FULL_DATA);
+                        EditTaskScheduler.enqueuePasteOrMove(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                moveDest,
+                                partialVol,
+                                coreOnlyBox,
+                                false,
+                                false,
+                                "gametest compressor partial move",
+                                (ok, txId, aff, bytes, msg) -> partialMoveRes.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome res = partialMoveRes.get();
+                        helper.assertTrue(res != null, "Partial compressor move did not finish");
+                        helper.assertTrue(res.success(), "Partial compressor move failed: " + res.message());
+
+                        BlockEditRecord rec = ServerHistoryStore.find(playerId, res.txId()).orElse(null);
+                        helper.assertTrue(rec != null, "Missing partial compressor move record");
+                        EditTaskScheduler.enqueueReplayBatch(
+                                ExecutionContext.creative(playerId),
+                                level,
+                                List.of(rec),
+                                true,
+                                (ok, txId, aff, bytes, msg) -> undoPartialRes.set(new JobOutcome(ok, txId, aff, msg)));
+                    })
+                    .thenWaitUntil(() -> {
+                        JobOutcome res = undoPartialRes.get();
+                        helper.assertTrue(res != null, "Partial compressor move undo did not finish");
+                        helper.assertTrue(res.success(), "Partial compressor move undo failed: " + res.message());
+                        try {
+                            assertCompressorIntact(helper, level, srcCorePos, compressorBlock,
+                                    fluidIdItem, batteryItem, upgradeItem, dummyOffsets,
+                                    mOwnerOf, fPower, fTanks, mGetFill, mGetPressure, "partial move undo");
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+                        assertNoItemDrops(helper, level, BlockBox.between(
+                                helper.absolutePos(new BlockPos(0, 2, 0)).getX(),
+                                helper.absolutePos(new BlockPos(0, 2, 0)).getY(),
+                                helper.absolutePos(new BlockPos(0, 2, 0)).getZ(),
+                                helper.absolutePos(new BlockPos(20, 10, 14)).getX(),
+                                helper.absolutePos(new BlockPos(20, 10, 14)).getY(),
+                                helper.absolutePos(new BlockPos(20, 10, 14)).getZ()),
+                                "across compressor copy/move/undo tests");
+                        ServerHistoryStore.clearPlayer(playerId);
+                    })
+                    .thenSucceed();
+        } catch (ReflectiveOperationException e) {
+            helper.fail("Reflection setup for Compressor GameTest failed: " + e);
+        }
+    }
+
+    private static void assertCompressorIntact(
+            GameTestHelper helper,
+            ServerLevel level,
+            BlockPos corePos,
+            Block compressorBlock,
+            Item fluidIdItem,
+            Item batteryItem,
+            Item upgradeItem,
+            List<BlockPos> dummyOffsets,
+            java.lang.reflect.Method mOwnerOf,
+            java.lang.reflect.Field fPower,
+            java.lang.reflect.Field fTanks,
+            java.lang.reflect.Method mGetFill,
+            java.lang.reflect.Method mGetPressure,
+            String phase) throws ReflectiveOperationException {
+        helper.assertTrue(level.getBlockState(corePos).is(compressorBlock),
+                phase + ": missing compressor core block at " + corePos);
+        BlockEntity be = level.getBlockEntity(corePos);
+        helper.assertTrue(be != null && !be.isRemoved(),
+                phase + ": missing or removed BE at " + corePos);
+        helper.assertTrue(be instanceof net.minecraft.world.MenuProvider menu
+                        && be instanceof Container,
+                phase + ": BE is not MenuProvider+Container at " + corePos);
+
+        Container c = (Container) be;
+        helper.assertTrue(c.getItem(0).is(fluidIdItem),
+                phase + ": slot 0 fluid_identifier lost (got " + c.getItem(0) + ")");
+        helper.assertTrue(c.getItem(1).is(batteryItem),
+                phase + ": slot 1 battery lost (got " + c.getItem(1) + ")");
+        helper.assertTrue(c.getItem(2).is(upgradeItem),
+                phase + ": slot 2 upgrade module lost (got " + c.getItem(2) + ")");
+
+        long power = fPower.getLong(be);
+        helper.assertTrue(power >= 75_000L && power <= 100_000L,
+                phase + ": expected power in [75000, 100000], got " + power);
+        Object[] tanks = (Object[]) fTanks.get(be);
+        int pressure = ((Number) mGetPressure.invoke(tanks[0])).intValue();
+        long fill = ((Number) mGetFill.invoke(tanks[1])).longValue();
+        helper.assertTrue(pressure == 1 && fill == 8_000L,
+                phase + ": expected tank0 pressure=1 & tank1 fill=8000, got pressure=" + pressure + " fill=" + fill);
+
+        for (BlockPos offset : dummyOffsets) {
+            BlockPos dummyPos = corePos.offset(offset);
+            helper.assertTrue(!level.getBlockState(dummyPos).isAir(),
+                    phase + ": dummy cell air at " + dummyPos);
+            Object owner = mOwnerOf.invoke(null, level, dummyPos);
+            helper.assertTrue(owner != null,
+                    phase + ": MultiblockCoreBlock.ownerOf returned null at dummy cell " + dummyPos
+                            + " (right-click GUI would fail until relog!)");
         }
     }
 

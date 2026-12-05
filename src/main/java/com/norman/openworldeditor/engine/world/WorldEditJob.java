@@ -17,6 +17,7 @@ import net.minecraft.server.level.TicketType;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -652,6 +653,15 @@ public final class WorldEditJob {
                 throw new IllegalStateException("Injected 2PC test failure at cursor " + cursor);
             }
             BlockPos pos = writeOrder.get(cursor);
+            boolean inClearedSource = clearSourceBox != null
+                    && clearSourceBox.contains(pos.getX(), pos.getY(), pos.getZ());
+            if (undo && inClearedSource) {
+                cursor++;
+                if ((cursor & 255) == 0 && System.nanoTime() >= deadlineNanos) {
+                    return false;
+                }
+                continue;
+            }
             int lx = pos.getX() - box.minX();
             int ly = pos.getY() - box.minY();
             int lz = pos.getZ() - box.minZ();
@@ -672,8 +682,6 @@ public final class WorldEditJob {
             LevelChunk chunk = getLoadedChunk(chunkSource, pos.getX() >> 4, pos.getZ() >> 4);
             BlockState oldState = chunk.getBlockState(pos);
             boolean hasOldBe = oldState.hasBlockEntity();
-            boolean inClearedSource = clearSourceBox != null
-                    && clearSourceBox.contains(pos.getX(), pos.getY(), pos.getZ());
             boolean changed;
             if (planarizeSpec != null) {
                 CompoundTag oldBeTag = beforeVolume.blockEntity(lx, ly, lz);
@@ -695,12 +703,16 @@ public final class WorldEditJob {
                 chunk.setBlockState(pos, targetState, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
                 boolean deferredToCompat = ModCompatRegistry.owns(targetState)
                         && ModCompatRegistry.hasCompatData(targetBeTag);
-                if (targetBeTag != null && targetState.hasBlockEntity() && !deferredToCompat) {
-                    BlockEntity restored = BlockEntity.loadStatic(
-                            pos, targetState, targetBeTag.copy(), registries);
-                    if (restored != null) {
-                        chunk.addAndRegisterBlockEntity(restored);
-                        restored.setChanged();
+                if (targetState.hasBlockEntity()) {
+                    if (targetBeTag != null && !deferredToCompat) {
+                        BlockEntity restored = BlockEntity.loadStatic(
+                                pos, targetState, targetBeTag.copy(), registries);
+                        if (restored != null) {
+                            chunk.addAndRegisterBlockEntity(restored);
+                            restored.setChanged();
+                        }
+                    } else {
+                        ensureChunkBlockEntity(chunk, pos, targetState);
                     }
                 }
                 chunkSource.blockChanged(pos);
@@ -774,18 +786,35 @@ public final class WorldEditJob {
         }
         chunk.setBlockState(pos, oldState, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
         boolean deferredToCompat = ModCompatRegistry.owns(oldState) && ModCompatRegistry.hasCompatData(oldTag);
-        if (oldTag != null && oldState.hasBlockEntity() && !deferredToCompat) {
-            BlockEntity restored = BlockEntity.loadStatic(pos, oldState, oldTag.copy(), registries);
-            if (restored != null) {
-                chunk.addAndRegisterBlockEntity(restored);
-                restored.setChanged();
+        if (oldState.hasBlockEntity()) {
+            if (oldTag != null && !deferredToCompat) {
+                BlockEntity restored = BlockEntity.loadStatic(pos, oldState, oldTag.copy(), registries);
+                if (restored != null) {
+                    chunk.addAndRegisterBlockEntity(restored);
+                    restored.setChanged();
+                }
+            } else {
+                ensureChunkBlockEntity(chunk, pos, oldState);
             }
         }
         chunkSource.blockChanged(pos);
         if (collectLifecycle) {
             affectedBlocks++;
-            if (BlockWriteClassifier.isLifecycleBlock(oldState) || oldTag != null) {
+            if (BlockWriteClassifier.isLifecycleBlock(liveState)
+                    || BlockWriteClassifier.isLifecycleBlock(oldState)
+                    || oldTag != null) {
                 lifecyclePositions.add(pos);
+            }
+        }
+    }
+
+    private static void ensureChunkBlockEntity(LevelChunk chunk, BlockPos pos, BlockState state) {
+        if (state.hasBlockEntity()
+                && state.getBlock() instanceof EntityBlock entityBlock
+                && chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK) == null) {
+            BlockEntity created = entityBlock.newBlockEntity(pos, state);
+            if (created != null) {
+                chunk.addAndRegisterBlockEntity(created);
             }
         }
     }

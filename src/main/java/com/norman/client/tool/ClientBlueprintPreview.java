@@ -67,7 +67,7 @@ public final class ClientBlueprintPreview {
     private static boolean moveMode;
     private static boolean pasteAir;
     private static boolean keepExisting;
-    private static boolean smartCopy = true;
+    private static boolean smartCopy;
     private static int originX;
     private static int originY;
     private static int originZ;
@@ -452,14 +452,17 @@ public final class ClientBlueprintPreview {
         try {
             String trimmed = (name == null || name.isBlank()) ? clipboardName : name.trim();
             Blueprint sourceBp = clipboardBlueprint;
-            if (isPreviewActive() && !transform.isIdentity()) {
-                CopyStrategy strategy = sourceBp.metadata().copyStrategy();
+            CopyStrategy exportStrategy = smartCopy ? CopyStrategy.SMART_COPY : CopyStrategy.FULL_DATA;
+            if ((isPreviewActive() && !transform.isIdentity())
+                    || exportStrategy != sourceBp.metadata().copyStrategy()) {
+                HorizontalTransform effectiveTx = isPreviewActive() ? transform : HorizontalTransform.IDENTITY;
+                var registries = client.level != null ? client.level.registryAccess() : null;
                 PalettedVolume<BlockState, CompoundTag> oriented =
-                        BlockStateTransformHelper.transformVolume(baseVolume, transform, strategy);
+                        BlockStateTransformHelper.transformVolume(baseVolume, effectiveTx, exportStrategy, registries);
                 String author = client.player != null
                         ? client.player.getName().getString()
                         : sourceBp.metadata().author();
-                sourceBp = BlockStateTransformHelper.toBlueprint(oriented, trimmed, author, strategy);
+                sourceBp = BlockStateTransformHelper.toBlueprint(oriented, trimmed, author, exportStrategy);
             }
             Blueprint savedBp = saveNamedBlueprintToDisk(client, sourceBp, trimmed, effective, "已保存蓝图: ");
             if (!isPreviewActive()) {

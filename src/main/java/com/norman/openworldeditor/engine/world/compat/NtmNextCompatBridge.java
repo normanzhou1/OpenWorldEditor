@@ -18,6 +18,7 @@ import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.material.Fluid;
@@ -56,6 +57,9 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
     private final Class<?> multiblockCoreClass;
     private final Class<?> multiblockCellClass;
     private final MethodHandle multiblockCoreIsCellState;
+    private final MethodHandle multiblockCoreReindexLoadedCells;
+    private final Class<?> machineBlockEntityClass;
+    private final MethodHandle machineSyncToTracking;
     private final Class<?> fluidDuctClass;
     private final Class<?> fluidPipeClass;
     private final Class<?> fluidPipeItemClass;
@@ -79,6 +83,9 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
         Class<?> cCore = null;
         Class<?> cCell = null;
         MethodHandle mCoreIsCellState = null;
+        MethodHandle mCoreReindexLoadedCells = null;
+        Class<?> cMachineBe = null;
+        MethodHandle mMachineSyncToTracking = null;
         Class<?> cFluidDuct = null;
         Class<?> cFluidPipe = null;
         Class<?> cFluidPipeItem = null;
@@ -124,6 +131,20 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
 
             mCoreIsCellState = lookup.findVirtual(cCore, "isCellState",
                     MethodType.methodType(boolean.class, BlockState.class));
+            try {
+                mCoreReindexLoadedCells = lookup.findVirtual(cCore, "reindexLoadedCells",
+                        MethodType.methodType(void.class, ServerLevel.class, BlockPos.class));
+            } catch (Throwable ignored) {
+                mCoreReindexLoadedCells = null;
+            }
+            try {
+                cMachineBe = Class.forName("com.hbm.blockentity.MachineBlockEntity", false, cl);
+                mMachineSyncToTracking = lookup.findVirtual(cMachineBe, "syncToTracking",
+                        MethodType.methodType(void.class));
+            } catch (Throwable ignored) {
+                cMachineBe = null;
+                mMachineSyncToTracking = null;
+            }
             mDuctRetypable = lookup.findVirtual(cFluidDuct, "retypable",
                     MethodType.methodType(boolean.class));
             mPipeFluidAt = lookup.findStatic(cFluidPipe, "pipeFluidAt",
@@ -158,6 +179,9 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
         this.multiblockCoreClass = cCore;
         this.multiblockCellClass = cCell;
         this.multiblockCoreIsCellState = mCoreIsCellState;
+        this.multiblockCoreReindexLoadedCells = mCoreReindexLoadedCells;
+        this.machineBlockEntityClass = cMachineBe;
+        this.machineSyncToTracking = mMachineSyncToTracking;
         this.fluidDuctClass = cFluidDuct;
         this.fluidPipeClass = cFluidPipe;
         this.fluidPipeItemClass = cFluidPipeItem;
@@ -418,7 +442,43 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
             throw new IllegalStateException("Failed to publish NTM bulk action: " + t.getMessage(), t);
         }
 
-        // Post-pass: retype non-FluidPipeBlock FluidDuctBlock subclasses (box/gauge/valve/anchor)
+        // Post-pass 1: outside BulkAction (so BulkAction.hasExplicitOwnership() is false), repair
+        // any unindexed multiblock footprint cells (e.g. partial selections or overlapping undo)
+        // and push fresh sync packets to tracking clients for restored MachineBlockEntity cores.
+        for (CellChange change : changes) {
+            BlockState next = change.newState();
+            if (next == null || next.isAir()) {
+                continue;
+            }
+            BlockPos pos = change.pos();
+            if (multiblockCoreReindexLoadedCells != null
+                    && multiblockCoreClass.isInstance(next.getBlock())
+                    && !isFoldedCoreCell(next)) {
+                BlockState live = level.getBlockState(pos);
+                if (live.is(next.getBlock()) && !isFoldedCoreCell(live)) {
+                    BlockEntity be = level.getBlockEntity(pos);
+                    if (be != null && !be.isRemoved()) {
+                        try {
+                            multiblockCoreReindexLoadedCells.invoke(live.getBlock(), level, pos);
+                        } catch (Throwable t) {
+                            LOGGER.warn("MultiblockCoreBlock.reindexLoadedCells failed at {}: {}", pos, t.toString());
+                        }
+                    }
+                }
+            }
+            if (machineBlockEntityClass != null && machineSyncToTracking != null && next.hasBlockEntity()) {
+                BlockEntity be = level.getBlockEntity(pos);
+                if (be != null && !be.isRemoved() && machineBlockEntityClass.isInstance(be)) {
+                    try {
+                        machineSyncToTracking.invoke(be);
+                    } catch (Throwable t) {
+                        LOGGER.warn("MachineBlockEntity.syncToTracking failed at {}: {}", pos, t.toString());
+                    }
+                }
+            }
+        }
+
+        // Post-pass 2: retype non-FluidPipeBlock FluidDuctBlock subclasses (box/gauge/valve/anchor)
         // whose BulkBindings may not include FluidPipeBlock.publishBulkFluid.
         for (CellChange change : changes) {
             BlockState next = change.newState();

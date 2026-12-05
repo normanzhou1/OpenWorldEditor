@@ -22,7 +22,17 @@ public final class ServerClipboardStore {
             BlockBox sourceBox,
             String dimension,
             String name,
-            CopyStrategy defaultStrategy) {
+            CopyStrategy defaultStrategy,
+            boolean oneShotFullData) {
+
+        public ClipboardEntry(
+                PalettedVolume<BlockState, CompoundTag> volume,
+                BlockBox sourceBox,
+                String dimension,
+                String name,
+                CopyStrategy defaultStrategy) {
+            this(volume, sourceBox, dimension, name, defaultStrategy, false);
+        }
     }
 
     private static final Map<UUID, ClipboardEntry> CLIPBOARDS = new HashMap<>();

@@ -502,21 +502,30 @@ public final class NeoForgeNetwork {
         ServerEditorSessions.touch(player.getUUID(), server.getTickCount());
         boolean exportOnly = payload.mode() == ClipboardCapturePayload.Mode.EXPORT_SELECTION;
         boolean moveMode = payload.mode() == ClipboardCapturePayload.Mode.MOVE;
-        CopyStrategy strategy = (moveMode || !payload.smartCopy())
+        boolean cutMode = payload.mode() == ClipboardCapturePayload.Mode.CUT;
+        boolean privileged = canUseFullData(player);
+        CopyStrategy storeStrategy = (moveMode || cutMode || privileged)
+                ? CopyStrategy.FULL_DATA
+                : CopyStrategy.SMART_COPY;
+        CopyStrategy syncStrategy = (moveMode || cutMode || (!payload.smartCopy() && privileged))
                 ? CopyStrategy.FULL_DATA
                 : CopyStrategy.SMART_COPY;
 
         ServerLevel level = player.level();
-        PalettedVolume<BlockState, CompoundTag> captured = WorldEditJob.captureSelection(level, box, strategy);
+        PalettedVolume<BlockState, CompoundTag> captured = WorldEditJob.captureSelection(level, box, storeStrategy);
         String name = String.format("选区 %d×%d×%d", box.sizeX(), box.sizeY(), box.sizeZ());
         if (!exportOnly) {
             BlockBox sourceBox = moveMode ? box : null;
             ServerClipboardStore.put(player.getUUID(), new ServerClipboardStore.ClipboardEntry(
-                    captured, sourceBox, session.dimension(), name, strategy));
+                    captured, sourceBox, session.dimension(), name, syncStrategy, cutMode));
         }
 
+        PalettedVolume<BlockState, CompoundTag> blueprintVolume = syncStrategy == storeStrategy
+                ? captured
+                : BlockStateTransformHelper.transformVolume(
+                        captured, HorizontalTransform.IDENTITY, syncStrategy, level.registryAccess());
         Blueprint bp = BlockStateTransformHelper.toBlueprint(
-                captured, name, player.getName().getString(), strategy);
+                blueprintVolume, name, player.getName().getString(), syncStrategy);
         try {
             byte[] encoded = BlueprintCodec.write(bp);
             sendClipboardChunks(player, box.minX(), box.minY(), box.minZ(), moveMode, exportOnly, name, encoded);
@@ -577,8 +586,12 @@ public final class NeoForgeNetwork {
         boolean moving = payload.moveFromSource()
                 && entry.sourceBox() != null
                 && session.dimension().equals(entry.dimension());
+        boolean cutTransfer = !moving
+                && entry.oneShotFullData()
+                && session.dimension().equals(entry.dimension());
+        boolean privileged = canUseFullData(player);
         BlockBox clearSourceBox = moving ? entry.sourceBox() : null;
-        CopyStrategy strategy = (moving || !payload.smartCopy())
+        CopyStrategy strategy = (moving || cutTransfer || (!payload.smartCopy() && privileged))
                 ? CopyStrategy.FULL_DATA
                 : CopyStrategy.SMART_COPY;
 
@@ -596,9 +609,9 @@ public final class NeoForgeNetwork {
                 + String.format("%d×%d×%d (%s)", destSizeX, destSizeY, destSizeZ, tx.describe());
         ServerEditorSessions.touch(player.getUUID(), server.getTickCount());
 
-        if (moving) {
+        if (moving || cutTransfer) {
             ServerClipboardStore.put(player.getUUID(), new ServerClipboardStore.ClipboardEntry(
-                    entry.volume(), null, entry.dimension(), entry.name(), entry.defaultStrategy()));
+                    entry.volume(), null, entry.dimension(), entry.name(), entry.defaultStrategy(), false));
         }
 
         ExecutionContext execCtx = ExecutionContext.creative(player.getUUID());
@@ -698,6 +711,10 @@ public final class NeoForgeNetwork {
             PacketDistributor.sendToPlayer(player, new ClipboardSyncPayload(
                     transferId, i, chunkCount, originX, originY, originZ, moveMode, exportOnly, name, slice));
         }
+    }
+
+    private static boolean canUseFullData(ServerPlayer player) {
+        return player != null && player.isCreative();
     }
 
     private static EditorSession requireActiveSession(ServerPlayer player, MinecraftServer server) {

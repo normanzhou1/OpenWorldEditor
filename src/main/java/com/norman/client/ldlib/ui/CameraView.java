@@ -81,6 +81,7 @@ public class CameraView extends View {
     private final Button keepExistingButton = new Button();
     private final Button pasteAirButton = new Button();
     private final Button smartCopyButton = new Button();
+    private final Button clipboardSmartCopyButton = new Button();
     private final Button confirmPasteButton = new Button();
 
     private final Label clipboardStatusLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 7.5f);
@@ -176,7 +177,7 @@ public class CameraView extends View {
         var toggleRow = twoButtonRow(
                 configureActionButton(keepExistingButton, "保留已有:关", 49, ClientBlueprintPreview::toggleKeepExisting),
                 configureActionButton(pasteAirButton, "粘贴空气:关", 49, ClientBlueprintPreview::togglePasteAir));
-        configureActionButton(smartCopyButton, "智能防刷物:开", 100, ClientBlueprintPreview::toggleSmartCopy);
+        configureActionButton(smartCopyButton, "智能防刷物:关", 100, ClientBlueprintPreview::toggleSmartCopy);
 
         var rotRow = twoButtonRow(
                 smallButton("顺时针90° (R)", ClientBlueprintPreview::rotateCw90),
@@ -236,8 +237,9 @@ public class CameraView extends View {
         var row3 = twoButtonRow(
                 configureActionButton(saveBlueprintButton, "保存 / 导出", 49, this::openSaveBlueprintDialog),
                 configureActionButton(loadBlueprintButton, "加载 / 导入", 49, this::openLoadBlueprintDialog));
+        configureActionButton(clipboardSmartCopyButton, "智能防刷物:关", 100, ClientBlueprintPreview::toggleSmartCopy);
 
-        content.addChildren(clipboardStatusLabel, clipboardBomLabel, row1, row2, row3);
+        content.addChildren(clipboardStatusLabel, clipboardBomLabel, row1, row2, row3, clipboardSmartCopyButton);
         return content;
     }
 
@@ -249,6 +251,8 @@ public class CameraView extends View {
         shownBlueprintVersion = v;
 
         boolean preview = ClientBlueprintPreview.isPreviewActive();
+        String smartCopyText = ClientBlueprintPreview.isSmartCopy() ? "智能防刷物:开" : "智能防刷物:关";
+        clipboardSmartCopyButton.setText(Component.literal(smartCopyText));
         if (placementSection != null) {
             placementSection.setDisplay(preview);
         }
@@ -267,8 +271,7 @@ public class CameraView extends View {
                     ClientBlueprintPreview.isKeepExisting() ? "保留已有:开" : "保留已有:关"));
             pasteAirButton.setText(Component.literal(
                     ClientBlueprintPreview.isPasteAir() ? "粘贴空气:开" : "粘贴空气:关"));
-            smartCopyButton.setText(Component.literal(
-                    ClientBlueprintPreview.isSmartCopy() ? "智能防刷物:开" : "智能防刷物:关"));
+            smartCopyButton.setText(Component.literal(smartCopyText));
             confirmPasteButton.setText(Component.literal(
                     ClientBlueprintPreview.isMoveMode() ? "确认移动 (Enter)" : "确认放置 (Enter)"));
         }
