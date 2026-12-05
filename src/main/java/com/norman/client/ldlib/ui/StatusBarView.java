@@ -121,6 +121,17 @@ public class StatusBarView extends View {
                         : "";
                 String conflict = p.totalConflictCount() > 0 ? " · 冲突 " + p.totalConflictCount() + " 格" : "";
                 text = text.copy().append(Component.literal("    ·    " + modeStr + " " + snap + stroke + conflict));
+            } else if (EditorTools.active() == EditorTools.PIPE_ROUTE) {
+                var r = EditorTools.PIPE_ROUTE;
+                String snap = r.isAirTargetMode()
+                        ? "浮空 " + Math.round(r.airTargetDistance()) + " 格"
+                        : "邻格/绿网吸附";
+                String chain = r.hasActiveChain()
+                        ? " · 节点 " + r.nodeCount() + (r.previewPlan() != null
+                                ? " · 预览 " + Math.max(0, r.previewPlan().cells().size() - 1) + " 格" : "")
+                        : " · 未设起点";
+                text = text.copy().append(Component.literal(
+                        "    ·    " + snap + " · " + r.bendOrder().displayName() + chain));
             }
             if (EditorTools.BOX_SELECT.isSelectionLocked()) {
                 text = text.copy().append(Component.literal("    ·    选区已固定 (Enter解锁 / Esc取消)"));

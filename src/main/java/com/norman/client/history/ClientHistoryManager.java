@@ -11,10 +11,13 @@ import com.norman.openworldeditor.network.protocol.BlockEditResultPayload;
 import com.norman.openworldeditor.network.protocol.ClientSelectionState;
 import com.norman.openworldeditor.network.protocol.SelectionStatePayload;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -37,6 +40,10 @@ public final class ClientHistoryManager {
 
     private static BlockBox lastRecordedBox;
     private static boolean expectSelectionBoxNext;
+
+    private static boolean pendingPipeEdit;
+    private static BlockPos pendingPipePrevNode;
+    private static final Map<Long, Long> PIPE_UNDO_ANCHORS = new HashMap<>();
 
     private ClientHistoryManager() {
     }
@@ -97,9 +104,19 @@ public final class ClientHistoryManager {
         expectSelectionBoxNext = true;
     }
 
+    /** Records the anchor node to revert to if the upcoming pipe-route transaction is undone. */
+    public static void markNextBlockEditPipeNode(BlockPos previousNode) {
+        pendingPipeEdit = true;
+        pendingPipePrevNode = previousNode;
+    }
+
     /** Records a block edit result sent back from the server 2PC engine. */
     public static void onBlockEditResult(Minecraft client, BlockEditResultPayload payload) {
         serverBusy = false;
+        boolean wasPipeEdit = pendingPipeEdit;
+        BlockPos pipePrev = pendingPipePrevNode;
+        pendingPipeEdit = false;
+        pendingPipePrevNode = null;
         if (!payload.success()) {
             if (client.player != null && !payload.message().isEmpty()) {
                 client.player.sendOverlayMessage(Component.literal(payload.message()));
@@ -108,6 +125,9 @@ public final class ClientHistoryManager {
             return;
         }
         if (!payload.isReplay() && payload.txId() > 0L) {
+            if (wasPipeEdit) {
+                PIPE_UNDO_ANCHORS.put(payload.txId(), pipePrev == null ? Long.MIN_VALUE : pipePrev.asLong());
+            }
             TIMELINE.record(ClientHistoryEntry.blockEdit(
                     payload.txId(), payload.message(), payload.approxBytes()));
             if (client.player != null) {
@@ -245,6 +265,15 @@ public final class ClientHistoryManager {
         version++;
 
         if (!blockTxIds.isEmpty()) {
+            if (plan.undo()) {
+                for (long id : blockTxIds) {
+                    Long revertPacked = PIPE_UNDO_ANCHORS.get(id);
+                    if (revertPacked != null) {
+                        EditorTools.PIPE_ROUTE.onSegmentUndone(
+                                revertPacked == Long.MIN_VALUE ? null : BlockPos.of(revertPacked));
+                    }
+                }
+            }
             long[] ids = new long[blockTxIds.size()];
             for (int i = 0; i < blockTxIds.size(); i++) {
                 ids[i] = blockTxIds.get(i);
@@ -276,6 +305,9 @@ public final class ClientHistoryManager {
         suppressRecording = false;
         lastRecordedBox = null;
         expectSelectionBoxNext = false;
+        pendingPipeEdit = false;
+        pendingPipePrevNode = null;
+        PIPE_UNDO_ANCHORS.clear();
         version++;
     }
 }

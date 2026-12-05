@@ -19,6 +19,7 @@ import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTool;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.tool.FoundationTool;
+import com.norman.client.tool.PipeRouteTool;
 import com.norman.client.tool.PlacementTool;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.selection.SelectionGizmoMath;
@@ -42,6 +43,7 @@ public class ToolBarView extends View {
     private final Button boxSelectButton = toolButton(Icons.GRID, "盒选工具 (2)", EditorTools.BOX_SELECT);
     private final Button foundationButton = toolButton(Icons.PAGE_FIT, "基准地基工具 (3)", EditorTools.FOUNDATION);
     private final Button placementButton = toolButton(Icons.WIDGET_BASIC, "放置工具 (4)", EditorTools.PLACEMENT);
+    private final Button pipeRouteButton = toolButton(Icons.LINK, "铺线工具 (5)", EditorTools.PIPE_ROUTE);
 
     private final Label airModeLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 8.0f);
     private final Button airModeButton = new Button();
@@ -78,10 +80,19 @@ public class ToolBarView extends View {
     private final Button placementForceButton = smallActionButton("强制放置：关");
     private final Label placementConflictLabel = AxiomTheme.label(Component.empty(), 0xFFFF6E6E, 7.5f);
 
+    private final Label pipeMaterialLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 8.0f);
+    private final Label pipeAirLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.5f);
+    private final Button pipeAirButton = smallActionButton("切换浮空选点 (X)");
+    private final Button pipeBendButton = smallActionButton("拐向：先X后Z再Y (R)");
+    private final Button pipeForceButton = smallActionButton("强制覆盖：关");
+    private final Button pipeEndChainButton = smallActionButton("结束当前管线 (Esc)");
+    private final Label pipeChainLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.5f);
+
     private final UIElement cameraOptions = buildCameraOptions();
     private final UIElement boxSelectOptions = buildBoxSelectOptions();
     private final UIElement foundationOptions = buildFoundationOptions();
     private final UIElement placementOptions = buildPlacementOptions();
+    private final UIElement pipeRouteOptions = buildPipeRouteOptions();
 
     private EditorTool shownTool;
     private boolean shownAirMode;
@@ -99,6 +110,8 @@ public class ToolBarView extends View {
     private String shownMaterial = "";
     private int shownPlacementVersion = -1;
     private String shownPlacementPalette = "";
+    private int shownPipeVersion = -1;
+    private String shownPipePalette = "";
 
     public ToolBarView() {
         super("view.openworldeditor.tools");
@@ -145,6 +158,8 @@ public class ToolBarView extends View {
                     rowElement.addChildren(foundationButton);
                 } else if (row == 0 && column == 3) {
                     rowElement.addChildren(placementButton);
+                } else if (row == 1 && column == 0) {
+                    rowElement.addChildren(pipeRouteButton);
                 } else {
                     rowElement.addChildren(emptyCell());
                 }
@@ -179,7 +194,7 @@ public class ToolBarView extends View {
         container.layout(layout -> layout
                 .widthPercent(100)
                 .flexDirection(FlexDirection.COLUMN));
-        container.addChildren(cameraOptions, boxSelectOptions, foundationOptions, placementOptions);
+        container.addChildren(cameraOptions, boxSelectOptions, foundationOptions, placementOptions, pipeRouteOptions);
         return container;
     }
 
@@ -573,6 +588,51 @@ public class ToolBarView extends View {
         syncPlacementOptions(true);
     }
 
+    private UIElement buildPipeRouteOptions() {
+        var content = optionsColumn();
+        var name = AxiomTheme.label(Component.literal("铺线工具 (5)"), 0xFFFFFFFF, 9.0f);
+        name.layout(layout -> layout.widthPercent(100));
+
+        pipeMaterialLabel.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
+        pipeMaterialLabel.layout(layout -> layout.widthPercent(100));
+        pipeAirLabel.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
+        pipeAirLabel.layout(layout -> layout.widthPercent(100));
+        pipeChainLabel.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
+        pipeChainLabel.layout(layout -> layout.widthPercent(100));
+
+        pipeAirButton.setOnClick(e -> {
+            EditorTools.PIPE_ROUTE.toggleAirTargetMode();
+            syncPipeRouteOptions(true);
+        });
+        pipeBendButton.setOnClick(e -> {
+            EditorTools.PIPE_ROUTE.cycleBendOrder();
+            syncPipeRouteOptions(true);
+        });
+        pipeForceButton.setOnClick(e -> {
+            EditorTools.PIPE_ROUTE.toggleForcePlace();
+            syncPipeRouteOptions(true);
+        });
+        pipeEndChainButton.setOnClick(e -> {
+            EditorTools.PIPE_ROUTE.endChain();
+            syncPipeRouteOptions(true);
+        });
+
+        content.addChildren(name,
+                pipeMaterialLabel,
+                pipeAirLabel,
+                pipeAirButton,
+                pipeBendButton,
+                pipeForceButton,
+                pipeChainLabel,
+                pipeEndChainButton,
+                hint("左键点击：设立管线节点并自动连接"),
+                hint("移动鼠标：白色点+线实时预览路径"),
+                hint("每设一个节点记为 1 条独立历史（Ctrl+Z退回上节点）"),
+                hint("R 键：切换拐向 · Esc：结束当前管线"),
+                hint("Ctrl+滚轮浮空 · X恢复吸附 · Q取色采样带流体管道"));
+        return content;
+    }
+
     private static Button smallActionButton(String initialText) {
         var btn = new Button();
         btn.setText(Component.literal(initialText));
@@ -610,10 +670,12 @@ public class ToolBarView extends View {
             styleToolButton(boxSelectButton, active == EditorTools.BOX_SELECT);
             styleToolButton(foundationButton, active == EditorTools.FOUNDATION);
             styleToolButton(placementButton, active == EditorTools.PLACEMENT);
+            styleToolButton(pipeRouteButton, active == EditorTools.PIPE_ROUTE);
             cameraOptions.setDisplay(active == EditorTools.CAMERA_MOVE);
             boxSelectOptions.setDisplay(active == EditorTools.BOX_SELECT);
             foundationOptions.setDisplay(active == EditorTools.FOUNDATION);
             placementOptions.setDisplay(active == EditorTools.PLACEMENT);
+            pipeRouteOptions.setDisplay(active == EditorTools.PIPE_ROUTE);
         }
         if (active == EditorTools.BOX_SELECT) {
             syncAirMode(force);
@@ -622,6 +684,8 @@ public class ToolBarView extends View {
             syncFoundationOptions(force);
         } else if (active == EditorTools.PLACEMENT) {
             syncPlacementOptions(force);
+        } else if (active == EditorTools.PIPE_ROUTE) {
+            syncPipeRouteOptions(force);
         }
     }
 
@@ -779,6 +843,53 @@ public class ToolBarView extends View {
                         : "冲突 " + conflicts + " 格（非强制将跳过）"));
             }
         }
+    }
+
+    private void syncPipeRouteOptions(boolean force) {
+        PipeRouteTool r = EditorTools.PIPE_ROUTE;
+        int v = r.uiVersion();
+        String paletteKey = ClientBlockPalette.selectedEntry().state().toString()
+                + "|" + ClientBlockPalette.selectedEntry().compatTag();
+        if (!force && v == shownPipeVersion && paletteKey.equals(shownPipePalette)) {
+            return;
+        }
+        shownPipeVersion = v;
+        shownPipePalette = paletteKey;
+
+        String blockName = com.norman.openworldeditor.engine.world.compat.ModCompatRegistry
+                .formatPaletteLabel(ClientBlockPalette.selected(), ClientBlockPalette.selectedEntry().compatTag())
+                .getString();
+        pipeMaterialLabel.setText(Component.literal("管线材质：" + blockName));
+
+        if (r.isAirTargetMode()) {
+            long dist = Math.round(r.airTargetDistance());
+            pipeAirLabel.setText(Component.literal("吸附：浮空 (" + dist + " 格)"));
+            pipeAirLabel.textStyle(style -> style.textColor(0xFF7CC8FF));
+            pipeAirButton.setText(Component.literal("恢复吸附邻格/绿网 (X)"));
+        } else {
+            pipeAirLabel.setText(Component.literal("吸附：方块 6 邻格 / 绿网"));
+            pipeAirLabel.textStyle(style -> style.textColor(AxiomTheme.TEXT_MUTED));
+            pipeAirButton.setText(Component.literal("切换浮空选点 (X)"));
+        }
+
+        pipeBendButton.setText(Component.literal("拐向：" + r.bendOrder().displayName() + " (R)"));
+        boolean forcePlace = r.isForcePlace();
+        pipeForceButton.setText(Component.literal(forcePlace ? "强制覆盖：开" : "强制覆盖：关"));
+        pipeForceButton.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(forcePlace ? 0xFF7D2E2E : AxiomTheme.CELL))
+                .hoverTexture(AxiomTheme.fill(forcePlace ? 0xFF9E3A3A : AxiomTheme.HEADER))
+                .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
+
+        int nodes = r.nodeCount();
+        int segLen = r.previewPlan() != null ? Math.max(0, r.previewPlan().cells().size() - 1) : 0;
+        int conflicts = r.previewConflicts().size();
+        if (nodes == 0) {
+            pipeChainLabel.setText(Component.literal("当前链：未设起点（左键设首节点）"));
+        } else {
+            pipeChainLabel.setText(Component.literal("已设 " + nodes + " 节点 · 预览 " + segLen + " 格"
+                    + (conflicts > 0 ? " · 冲突 " + conflicts + " 格" : "")));
+        }
+        pipeEndChainButton.setActive(r.hasActiveChain());
     }
 
     private void syncAirMode(boolean force) {

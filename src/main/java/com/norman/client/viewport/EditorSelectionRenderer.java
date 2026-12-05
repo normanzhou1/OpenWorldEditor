@@ -4,6 +4,7 @@ import com.norman.client.tool.BoxSelectTool;
 import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.tool.FoundationTool;
+import com.norman.client.tool.PipeRouteTool;
 import com.norman.client.tool.PlacementTool;
 import com.norman.openworldeditor.engine.core.camera.EditorCamera;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
@@ -104,6 +105,8 @@ public final class EditorSelectionRenderer {
             }
             if (!previewActive && EditorTools.active() == EditorTools.PLACEMENT) {
                 emitPlacementToolOverlay(EditorTools.PLACEMENT);
+            } else if (!previewActive && EditorTools.active() == EditorTools.PIPE_ROUTE) {
+                emitPipeRouteOverlay(EditorTools.PIPE_ROUTE);
             }
         } catch (IllegalStateException noCollector) {
             if (!collectorMissingLogged) {
@@ -248,6 +251,58 @@ public final class EditorSelectionRenderer {
             }
         }
         for (BlockPos c : conflicts) {
+            Gizmos.cuboid(c, 0.012f, GizmoStyle.strokeAndFill(0xFFFF3B3B, 2.6f, 0x78FF2B2B));
+        }
+    }
+
+    private static void emitPipeRouteOverlay(PipeRouteTool pipeTool) {
+        BlockPos hovered = pipeTool.hoveredBlock();
+        if (hovered != null) {
+            emitHoverTarget(hovered, pipeTool.isAirTargetMode());
+        }
+
+        var nodes = pipeTool.nodesNewestFirst();
+        // Draw established nodes as solid white markers and subtle white links between consecutive nodes.
+        for (int i = 0; i < nodes.size(); i++) {
+            BlockPos n = nodes.get(i);
+            Vec3 c = Vec3.atCenterOf(n);
+            double half = (i == 0) ? 0.18 : 0.13;
+            AABB marker = new AABB(
+                    c.x - half, c.y - half, c.z - half,
+                    c.x + half, c.y + half, c.z + half);
+            Gizmos.cuboid(marker, GizmoStyle.strokeAndFill(0xFFFFFFFF, 1.5f, 0xEEFFFFFF)).setAlwaysOnTop();
+            if (i + 1 < nodes.size()) {
+                Gizmos.line(c, Vec3.atCenterOf(nodes.get(i + 1)), 0xAAFFFFFF, 2.0f).setAlwaysOnTop();
+            }
+        }
+
+        // Draw live white dot + polyline preview from last established node to hovered cursor block.
+        var plan = pipeTool.previewPlan();
+        if (plan != null) {
+            var waypoints = plan.waypoints();
+            for (int i = 0; i < waypoints.size() - 1; i++) {
+                var a = waypoints.get(i);
+                var b = waypoints.get(i + 1);
+                Gizmos.line(
+                        new Vec3(a.x() + 0.5, a.y() + 0.5, a.z() + 0.5),
+                        new Vec3(b.x() + 0.5, b.y() + 0.5, b.z() + 0.5),
+                        0xFFFFFFFF, 3.2f).setAlwaysOnTop();
+            }
+            for (int i = 1; i < waypoints.size() - 1; i++) {
+                var w = waypoints.get(i);
+                Vec3 wc = new Vec3(w.x() + 0.5, w.y() + 0.5, w.z() + 0.5);
+                AABB bendBox = new AABB(
+                        wc.x - 0.14, wc.y - 0.14, wc.z - 0.14,
+                        wc.x + 0.14, wc.y + 0.14, wc.z + 0.14);
+                Gizmos.cuboid(bendBox, GizmoStyle.strokeAndFill(0xFFFFFFFF, 1.4f, 0xEEFFFFFF)).setAlwaysOnTop();
+            }
+            for (var cell : plan.cells()) {
+                Vec3 cc = new Vec3(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5);
+                Gizmos.point(cc, 0xFFFFFFFF, 5.0f).setAlwaysOnTop();
+            }
+        }
+
+        for (BlockPos c : pipeTool.previewConflicts()) {
             Gizmos.cuboid(c, 0.012f, GizmoStyle.strokeAndFill(0xFFFF3B3B, 2.6f, 0x78FF2B2B));
         }
     }

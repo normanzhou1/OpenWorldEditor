@@ -13,6 +13,7 @@ public final class EditorTools {
     public static final BoxSelectTool BOX_SELECT = new BoxSelectTool();
     public static final FoundationTool FOUNDATION = new FoundationTool();
     public static final PlacementTool PLACEMENT = new PlacementTool();
+    public static final PipeRouteTool PIPE_ROUTE = new PipeRouteTool();
 
     private static EditorTool active = CAMERA_MOVE;
 
@@ -42,6 +43,7 @@ public final class EditorTools {
         BOX_SELECT.resetSessionState();
         FOUNDATION.resetSessionState();
         PLACEMENT.resetSessionState();
+        PIPE_ROUTE.resetSessionState();
         active.onDeactivate();
         active = CAMERA_MOVE;
     }
