@@ -108,6 +108,14 @@ public class StatusBarView extends View {
                 String prefix = EditorTools.FOUNDATION.isPickingDatumY() ? "吸取高度中 · " : "";
                 text = text.copy().append(Component.literal(
                         "    ·    " + prefix + "基准平面 Y=" + EditorTools.FOUNDATION.datumY()));
+            } else if (EditorTools.active() == EditorTools.PLACEMENT) {
+                var p = EditorTools.PLACEMENT;
+                String snap = p.isAirTargetMode()
+                        ? "浮空 " + Math.round(p.airTargetDistance()) + " 格"
+                        : "邻格/绿网吸附";
+                String stroke = p.isStroking() ? " · 虚影 " + p.previewOrigins().size() + " 格" : "";
+                String conflict = p.totalConflictCount() > 0 ? " · 冲突 " + p.totalConflictCount() + " 格" : "";
+                text = text.copy().append(Component.literal("    ·    " + snap + stroke + conflict));
             }
             if (EditorTools.BOX_SELECT.isSelectionLocked()) {
                 text = text.copy().append(Component.literal("    ·    选区已固定 (Enter解锁 / Esc取消)"));

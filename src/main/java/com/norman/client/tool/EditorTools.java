@@ -12,6 +12,7 @@ public final class EditorTools {
     public static final CameraMoveTool CAMERA_MOVE = new CameraMoveTool();
     public static final BoxSelectTool BOX_SELECT = new BoxSelectTool();
     public static final FoundationTool FOUNDATION = new FoundationTool();
+    public static final PlacementTool PLACEMENT = new PlacementTool();
 
     private static EditorTool active = CAMERA_MOVE;
 
@@ -40,6 +41,7 @@ public final class EditorTools {
     public static void reset() {
         BOX_SELECT.resetSessionState();
         FOUNDATION.resetSessionState();
+        PLACEMENT.resetSessionState();
         active.onDeactivate();
         active = CAMERA_MOVE;
     }

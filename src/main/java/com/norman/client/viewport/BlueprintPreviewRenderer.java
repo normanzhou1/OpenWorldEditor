@@ -2,17 +2,21 @@ package com.norman.client.viewport;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.norman.client.tool.ClientBlueprintPreview;
+import com.norman.client.tool.EditorTools;
 import com.norman.openworldeditor.network.protocol.ClientEditorState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.core.BlockPos;
 import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.SubmitCustomGeometryEvent;
 import org.joml.Matrix4fc;
 import org.joml.Vector3f;
+
+import java.util.List;
 
 /**
  * Renders the active 16³ baked ghost block preview via Blaze3D {@link SubmitCustomGeometryEvent}
@@ -30,22 +34,47 @@ public final class BlueprintPreviewRenderer {
     public static void onSubmitCustomGeometry(SubmitCustomGeometryEvent event) {
         if (!ViewportRenderer.isRendering()
                 || !EditorViewport.isActive()
-                || !ClientEditorState.isActive()
-                || !ClientBlueprintPreview.isPreviewActive()) {
+                || !ClientEditorState.isActive()) {
             return;
         }
-        BlueprintPreviewMesh mesh = ClientBlueprintPreview.ensureMesh(Minecraft.getInstance());
-        if (mesh == null || mesh.isEmpty()) {
+        Minecraft client = Minecraft.getInstance();
+        if (ClientBlueprintPreview.isPreviewActive()) {
+            BlueprintPreviewMesh mesh = ClientBlueprintPreview.ensureMesh(client);
+            if (mesh != null && !mesh.isEmpty()) {
+                submitMeshAt(
+                        event,
+                        mesh,
+                        ClientBlueprintPreview.originX(),
+                        ClientBlueprintPreview.originY(),
+                        ClientBlueprintPreview.originZ());
+            }
             return;
         }
+        if (EditorTools.active() == EditorTools.PLACEMENT) {
+            List<BlockPos> origins = EditorTools.PLACEMENT.previewOrigins();
+            if (origins.isEmpty()) {
+                return;
+            }
+            BlueprintPreviewMesh mesh = EditorTools.PLACEMENT.ensureMesh(client);
+            if (mesh == null || mesh.isEmpty()) {
+                return;
+            }
+            for (BlockPos origin : origins) {
+                submitMeshAt(event, mesh, origin.getX(), origin.getY(), origin.getZ());
+            }
+        }
+    }
 
+    private static void submitMeshAt(
+            SubmitCustomGeometryEvent event,
+            BlueprintPreviewMesh mesh,
+            int originX,
+            int originY,
+            int originZ) {
         PoseStack poseStack = event.getPoseStack();
         Vec3 camPos = event.getLevelRenderState().cameraRenderState.pos;
         poseStack.pushPose();
-        poseStack.translate(
-                ClientBlueprintPreview.originX() - camPos.x,
-                ClientBlueprintPreview.originY() - camPos.y,
-                ClientBlueprintPreview.originZ() - camPos.z);
+        poseStack.translate(originX - camPos.x, originY - camPos.y, originZ - camPos.z);
         // Subtle 1.0005 scale eliminates coplanar Z-fighting against existing terrain blocks.
         poseStack.scale(1.0005f, 1.0005f, 1.0005f);
 

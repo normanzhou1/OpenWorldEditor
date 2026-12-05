@@ -4,6 +4,7 @@ import com.norman.client.tool.BoxSelectTool;
 import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.tool.FoundationTool;
+import com.norman.client.tool.PlacementTool;
 import com.norman.openworldeditor.engine.core.camera.EditorCamera;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.selection.SelectionGizmoMath;
@@ -100,6 +101,9 @@ public final class EditorSelectionRenderer {
                 if (hovered != null) {
                     emitHoverTarget(hovered, boxTool.isAirTargetMode());
                 }
+            }
+            if (!previewActive && EditorTools.active() == EditorTools.PLACEMENT) {
+                emitPlacementToolOverlay(EditorTools.PLACEMENT);
             }
         } catch (IllegalStateException noCollector) {
             if (!collectorMissingLogged) {
@@ -212,6 +216,24 @@ public final class EditorSelectionRenderer {
                 int color = axisColor(axis, hot);
                 emitThickArrow(c, dir[0], dir[1], dir[2], centerArrowLen, color, hot);
             }
+        }
+    }
+
+    private static void emitPlacementToolOverlay(PlacementTool placement) {
+        var origins = placement.previewOrigins();
+        var conflicts = placement.conflictCells();
+        java.util.Set<Long> conflictSet = new java.util.HashSet<>(conflicts.size());
+        for (BlockPos c : conflicts) {
+            conflictSet.add(c.asLong());
+        }
+        int ghostStroke = placement.isAirTargetMode() ? 0xEE7CC8FF : 0xDDFFFFFF;
+        for (BlockPos origin : origins) {
+            if (!conflictSet.contains(origin.asLong())) {
+                Gizmos.cuboid(origin, 0.008f, GizmoStyle.stroke(ghostStroke, 2.0f));
+            }
+        }
+        for (BlockPos c : conflicts) {
+            Gizmos.cuboid(c, 0.012f, GizmoStyle.strokeAndFill(0xFFFF3B3B, 2.6f, 0x78FF2B2B));
         }
     }
 

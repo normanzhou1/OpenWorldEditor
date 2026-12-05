@@ -32,6 +32,7 @@ public final class EditorKeybinds {
     private static boolean tool1WasDown;
     private static boolean tool2WasDown;
     private static boolean tool3WasDown;
+    private static boolean tool4WasDown;
     private static boolean datumUpWasDown;
     private static boolean datumDownWasDown;
     private static boolean airToggleWasDown;
@@ -96,6 +97,7 @@ public final class EditorKeybinds {
             tool1WasDown = false;
             tool2WasDown = false;
             tool3WasDown = false;
+            tool4WasDown = false;
             return;
         }
         var window = client.getWindow();
@@ -116,6 +118,12 @@ public final class EditorKeybinds {
             EditorTools.select(EditorTools.FOUNDATION);
         }
         tool3WasDown = down3;
+
+        boolean down4 = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_4);
+        if (down4 && !tool4WasDown) {
+            EditorTools.select(EditorTools.PLACEMENT);
+        }
+        tool4WasDown = down4;
     }
 
     private static void pollToolActions(Minecraft client) {
@@ -132,6 +140,12 @@ public final class EditorKeybinds {
             boolean downX = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_X);
             if (downX && !airToggleWasDown) {
                 ClientBlueprintPreview.toggleCoarseAirMode();
+            }
+            airToggleWasDown = downX;
+        } else if (EditorTools.active() == EditorTools.PLACEMENT) {
+            boolean downX = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_X);
+            if (downX && !airToggleWasDown) {
+                EditorTools.PLACEMENT.toggleAirTargetMode();
             }
             airToggleWasDown = downX;
         } else if (EditorTools.active() == EditorTools.BOX_SELECT
@@ -184,6 +198,8 @@ public final class EditorKeybinds {
                 EditorTools.FOUNDATION.togglePickingDatumY();
             } else if (ClientBlueprintPreview.isPreviewActive()) {
                 ClientBlueprintPreview.cancel();
+            } else if (EditorTools.active() == EditorTools.PLACEMENT && EditorTools.PLACEMENT.isStroking()) {
+                EditorTools.PLACEMENT.cancelStroke();
             } else {
                 boolean hasAnySelection = EditorTools.BOX_SELECT.liveDisplayBox() != null
                         || EditorTools.BOX_SELECT.isAwaitingSecondCorner()
@@ -299,13 +315,14 @@ public final class EditorKeybinds {
 
         boolean previewActive = ClientBlueprintPreview.isPreviewActive();
         boolean fineTuneActive = ClientBlueprintPreview.isFineTuneStage();
+        boolean placementToolActive = !previewActive && EditorTools.active() == EditorTools.PLACEMENT;
         boolean selectionCenterActive = !previewActive
                 && EditorTools.active() == EditorTools.BOX_SELECT
                 && EditorTools.BOX_SELECT.activeHandle() == BoxSelectTool.ActiveHandle.CENTER
                 && EditorTools.BOX_SELECT.hasCompletedSelection()
                 && !EditorTools.BOX_SELECT.isSelectionLocked();
 
-        if (!previewActive && !selectionCenterActive) {
+        if (!previewActive && !selectionCenterActive && !placementToolActive) {
             resetPreviewTransformKeyState();
             return;
         }
@@ -317,6 +334,12 @@ public final class EditorKeybinds {
                     ClientBlueprintPreview.rotateCcw90();
                 } else {
                     ClientBlueprintPreview.rotateCw90();
+                }
+            } else if (placementToolActive) {
+                if (shiftDown) {
+                    EditorTools.PLACEMENT.rotateCcw90();
+                } else {
+                    EditorTools.PLACEMENT.rotateCw90();
                 }
             } else {
                 EditorTools.BOX_SELECT.rotateSelectionBox90(client);
@@ -331,6 +354,12 @@ public final class EditorKeybinds {
                     ClientBlueprintPreview.mirrorZ();
                 } else {
                     ClientBlueprintPreview.mirrorX();
+                }
+            } else if (placementToolActive) {
+                if (shiftDown) {
+                    EditorTools.PLACEMENT.mirrorZ();
+                } else {
+                    EditorTools.PLACEMENT.mirrorX();
                 }
             } else {
                 ClientBlueprintPreview.requestMoveWithTransform(

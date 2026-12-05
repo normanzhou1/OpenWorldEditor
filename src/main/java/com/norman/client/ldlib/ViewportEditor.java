@@ -183,6 +183,7 @@ public class ViewportEditor extends Editor {
             menu.leaf(Component.literal("相机移动 (1)"), () -> EditorTools.select(EditorTools.CAMERA_MOVE));
             menu.leaf(Component.literal("盒选工具 (2)"), () -> EditorTools.select(EditorTools.BOX_SELECT));
             menu.leaf(Component.literal("基准地基工具 (3)"), () -> EditorTools.select(EditorTools.FOUNDATION));
+            menu.leaf(Component.literal("放置工具 (4)"), () -> EditorTools.select(EditorTools.PLACEMENT));
         });
         addMenu(Component.literal("帮助"), menu ->
                 menu.disabledLeaf(Component.literal("OpenWorldEditor 26.2 · LDLib2")));

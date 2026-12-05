@@ -3,6 +3,7 @@ package com.norman.client.viewport;
 import com.norman.openworldeditor.engine.core.camera.EditorCamera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -20,6 +21,10 @@ public final class ViewportPicking {
 
     /** Result of a surface raycast carrying block position, placement surface Y, and camera distance. */
     public record SurfacePick(BlockPos pos, int surfaceY, double distance) {
+    }
+
+    /** Result of an adjacent-face raycast placing into one of the 6 neighboring cells around {@code hitBlock}. */
+    public record AdjacentPick(BlockPos hitBlock, Direction hitFace, BlockPos adjacentPos, double distance) {
     }
 
     private ViewportPicking() {
@@ -47,6 +52,22 @@ public final class ViewportPicking {
         Vec3 from = new Vec3(camera.x(), camera.y(), camera.z());
         BlockPos pos = hit.getBlockPos();
         return new SurfacePick(pos, pos.getY() + 1, from.distanceTo(hit.getLocation()));
+    }
+
+    /**
+     * Picks the adjacent empty-side neighbor cell ({@code hitBlock.relative(hitFace)}) among the 6
+     * faces of the targeted block, along with Euclidean distance from the camera eye.
+     */
+    public static AdjacentPick pickAdjacentSurface(Minecraft client, double mouseX, double mouseY, double maxDistance) {
+        BlockHitResult hit = raycastBlock(client, mouseX, mouseY, maxDistance);
+        if (hit == null) {
+            return null;
+        }
+        EditorCamera camera = EditorViewport.camera();
+        Vec3 from = new Vec3(camera.x(), camera.y(), camera.z());
+        BlockPos pos = hit.getBlockPos();
+        Direction face = hit.getDirection();
+        return new AdjacentPick(pos, face, pos.relative(face), from.distanceTo(hit.getLocation()));
     }
 
     /**

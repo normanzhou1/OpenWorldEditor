@@ -19,6 +19,7 @@ import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTool;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.tool.FoundationTool;
+import com.norman.client.tool.PlacementTool;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.selection.SelectionGizmoMath;
 import dev.vfyjxf.taffy.style.AlignItems;
@@ -40,6 +41,7 @@ public class ToolBarView extends View {
     private final Button cameraButton = toolButton(Icons.MOVE, "相机移动 (1)", EditorTools.CAMERA_MOVE);
     private final Button boxSelectButton = toolButton(Icons.GRID, "盒选工具 (2)", EditorTools.BOX_SELECT);
     private final Button foundationButton = toolButton(Icons.PAGE_FIT, "基准地基工具 (3)", EditorTools.FOUNDATION);
+    private final Button placementButton = toolButton(Icons.WIDGET_BASIC, "放置工具 (4)", EditorTools.PLACEMENT);
 
     private final Label airModeLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 8.0f);
     private final Button airModeButton = new Button();
@@ -63,9 +65,16 @@ public class ToolBarView extends View {
     private final Button executeVisibleButton = new Button();
     private final Button executeSelectionButton = smallActionButton("平整当前选区");
 
+    private final Label placementCarrierLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 8.0f);
+    private final Label placementAirLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.5f);
+    private final Button placementAirButton = smallActionButton("切换浮空选点 (X)");
+    private final Button placementForceButton = smallActionButton("强制放置：关");
+    private final Label placementConflictLabel = AxiomTheme.label(Component.empty(), 0xFFFF6E6E, 7.5f);
+
     private final UIElement cameraOptions = buildCameraOptions();
     private final UIElement boxSelectOptions = buildBoxSelectOptions();
     private final UIElement foundationOptions = buildFoundationOptions();
+    private final UIElement placementOptions = buildPlacementOptions();
 
     private EditorTool shownTool;
     private boolean shownAirMode;
@@ -81,6 +90,8 @@ public class ToolBarView extends View {
     private boolean shownProtect;
     private boolean shownGridVisible;
     private String shownMaterial = "";
+    private int shownPlacementVersion = -1;
+    private String shownPlacementPalette = "";
 
     public ToolBarView() {
         super("view.openworldeditor.tools");
@@ -125,6 +136,8 @@ public class ToolBarView extends View {
                     rowElement.addChildren(boxSelectButton);
                 } else if (row == 0 && column == 2) {
                     rowElement.addChildren(foundationButton);
+                } else if (row == 0 && column == 3) {
+                    rowElement.addChildren(placementButton);
                 } else {
                     rowElement.addChildren(emptyCell());
                 }
@@ -159,7 +172,7 @@ public class ToolBarView extends View {
         container.layout(layout -> layout
                 .widthPercent(100)
                 .flexDirection(FlexDirection.COLUMN));
-        container.addChildren(cameraOptions, boxSelectOptions, foundationOptions);
+        container.addChildren(cameraOptions, boxSelectOptions, foundationOptions, placementOptions);
         return container;
     }
 
@@ -431,6 +444,48 @@ public class ToolBarView extends View {
         return content;
     }
 
+    private UIElement buildPlacementOptions() {
+        var content = optionsColumn();
+        var name = AxiomTheme.label(Component.literal("放置工具 (4)"), 0xFF7CC8FF, 9.0f);
+        name.layout(layout -> layout.widthPercent(100));
+
+        placementCarrierLabel.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
+        placementCarrierLabel.layout(layout -> layout.widthPercent(100));
+        placementAirLabel.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
+        placementAirLabel.layout(layout -> layout.widthPercent(100));
+        placementConflictLabel.textStyle(style -> style.textWrap(TextWrap.WRAP).adaptiveHeight(true));
+        placementConflictLabel.layout(layout -> layout.widthPercent(100));
+
+        placementAirButton.setOnClick(e -> {
+            EditorTools.PLACEMENT.toggleAirTargetMode();
+            syncPlacementOptions(true);
+        });
+        placementForceButton.setOnClick(e -> {
+            EditorTools.PLACEMENT.toggleForcePlace();
+            syncPlacementOptions(true);
+        });
+
+        var rotRow = twoButtonsRow(
+                smallActionButton("旋转 90° (R)"),
+                smallActionButton("X 镜像 (F)"));
+        ((Button) rotRow.getChildren().get(0)).setOnClick(e -> EditorTools.PLACEMENT.rotateCw90());
+        ((Button) rotRow.getChildren().get(1)).setOnClick(e -> EditorTools.PLACEMENT.mirrorX());
+
+        content.addChildren(name,
+                placementCarrierLabel,
+                placementAirLabel,
+                placementAirButton,
+                placementForceButton,
+                rotRow,
+                placementConflictLabel,
+                hint("左键按住拖拽：沿轨迹密集排布虚影"),
+                hint("往回拖拽：擦除接触到的虚影"),
+                hint("松开左键：一次确认建造（1 条历史）"),
+                hint("Esc：取消本次拖拽 · Ctrl+滚轮浮空 · X恢复吸附"),
+                hint("R / Shift+R 旋转 · F / Shift+F 镜像"));
+        return content;
+    }
+
     private static Button smallActionButton(String initialText) {
         var btn = new Button();
         btn.setText(Component.literal(initialText));
@@ -467,15 +522,19 @@ public class ToolBarView extends View {
             styleToolButton(cameraButton, active == EditorTools.CAMERA_MOVE);
             styleToolButton(boxSelectButton, active == EditorTools.BOX_SELECT);
             styleToolButton(foundationButton, active == EditorTools.FOUNDATION);
+            styleToolButton(placementButton, active == EditorTools.PLACEMENT);
             cameraOptions.setDisplay(active == EditorTools.CAMERA_MOVE);
             boxSelectOptions.setDisplay(active == EditorTools.BOX_SELECT);
             foundationOptions.setDisplay(active == EditorTools.FOUNDATION);
+            placementOptions.setDisplay(active == EditorTools.PLACEMENT);
         }
         if (active == EditorTools.BOX_SELECT) {
             syncAirMode(force);
             syncSelectionCoords(force);
         } else if (active == EditorTools.FOUNDATION) {
             syncFoundationOptions(force);
+        } else if (active == EditorTools.PLACEMENT) {
+            syncPlacementOptions(force);
         }
     }
 
@@ -564,6 +623,49 @@ public class ToolBarView extends View {
                 .hoverTexture(AxiomTheme.fill(gridVisible ? EMERALD_HOVER : AxiomTheme.HEADER))
                 .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
         materialLabel.setText(Component.literal("地基材质：" + matName));
+    }
+
+    private void syncPlacementOptions(boolean force) {
+        PlacementTool p = EditorTools.PLACEMENT;
+        int v = p.uiVersion();
+        String paletteKey = ClientBlockPalette.selectedEntry().state().toString()
+                + "|" + ClientBlockPalette.selectedEntry().compatTag();
+        if (!force && v == shownPlacementVersion && paletteKey.equals(shownPlacementPalette)) {
+            return;
+        }
+        shownPlacementVersion = v;
+        shownPlacementPalette = paletteKey;
+
+        String blockName = com.norman.openworldeditor.engine.world.compat.ModCompatRegistry
+                .formatPaletteLabel(p.effectiveBlockState(), ClientBlockPalette.selectedEntry().compatTag())
+                .getString();
+        placementCarrierLabel.setText(Component.literal("模式：单方块 · " + blockName));
+
+        if (p.isAirTargetMode()) {
+            long dist = Math.round(p.airTargetDistance());
+            placementAirLabel.setText(Component.literal("吸附：浮空 (" + dist + " 格)"));
+            placementAirLabel.textStyle(style -> style.textColor(0xFF7CC8FF));
+            placementAirButton.setText(Component.literal("恢复吸附邻格/绿网 (X)"));
+        } else {
+            placementAirLabel.setText(Component.literal("吸附：方块 6 邻格 / 绿网"));
+            placementAirLabel.textStyle(style -> style.textColor(AxiomTheme.TEXT_MUTED));
+            placementAirButton.setText(Component.literal("切换浮空选点 (X)"));
+        }
+
+        boolean forcePlace = p.isForcePlace();
+        placementForceButton.setText(Component.literal(forcePlace ? "强制放置：开" : "强制放置：关"));
+        placementForceButton.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(forcePlace ? 0xFF7D2E2E : AxiomTheme.CELL))
+                .hoverTexture(AxiomTheme.fill(forcePlace ? 0xFF9E3A3A : AxiomTheme.HEADER))
+                .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
+
+        int conflicts = p.totalConflictCount();
+        placementConflictLabel.setDisplay(conflicts > 0);
+        if (conflicts > 0) {
+            placementConflictLabel.setText(Component.literal(forcePlace
+                    ? "冲突 " + conflicts + " 格（强制放置将覆盖）"
+                    : "冲突 " + conflicts + " 格（非强制将跳过）"));
+        }
     }
 
     private void syncAirMode(boolean force) {
