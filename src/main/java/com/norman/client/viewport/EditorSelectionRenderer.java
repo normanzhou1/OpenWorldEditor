@@ -222,14 +222,29 @@ public final class EditorSelectionRenderer {
     private static void emitPlacementToolOverlay(PlacementTool placement) {
         var origins = placement.previewOrigins();
         var conflicts = placement.conflictCells();
-        java.util.Set<Long> conflictSet = new java.util.HashSet<>(conflicts.size());
-        for (BlockPos c : conflicts) {
-            conflictSet.add(c.asLong());
-        }
         int ghostStroke = placement.isAirTargetMode() ? 0xEE7CC8FF : 0xDDFFFFFF;
-        for (BlockPos origin : origins) {
-            if (!conflictSet.contains(origin.asLong())) {
-                Gizmos.cuboid(origin, 0.008f, GizmoStyle.stroke(ghostStroke, 2.0f));
+        if (placement.mode() == PlacementTool.Mode.BLUEPRINT && placement.hasBlueprint()) {
+            int sx = placement.currentSizeX();
+            int sy = placement.currentSizeY();
+            int sz = placement.currentSizeZ();
+            var conflictingOrigins = placement.conflictingStampOrigins();
+            for (BlockPos origin : origins) {
+                boolean hasConflict = conflictingOrigins.contains(origin.asLong());
+                AABB box = new AABB(
+                        origin.getX(), origin.getY(), origin.getZ(),
+                        origin.getX() + sx, origin.getY() + sy, origin.getZ() + sz).inflate(0.01);
+                Gizmos.cuboid(box, GizmoStyle.stroke(hasConflict ? 0xFFFF3B3B : ghostStroke,
+                        hasConflict ? 2.6f : 2.0f));
+            }
+        } else {
+            java.util.Set<Long> conflictSet = new java.util.HashSet<>(conflicts.size());
+            for (BlockPos c : conflicts) {
+                conflictSet.add(c.asLong());
+            }
+            for (BlockPos origin : origins) {
+                if (!conflictSet.contains(origin.asLong())) {
+                    Gizmos.cuboid(origin, 0.008f, GizmoStyle.stroke(ghostStroke, 2.0f));
+                }
             }
         }
         for (BlockPos c : conflicts) {

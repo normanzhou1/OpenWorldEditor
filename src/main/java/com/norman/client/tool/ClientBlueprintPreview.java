@@ -128,6 +128,14 @@ public final class ClientBlueprintPreview {
         return hasClipboard && baseVolume != null;
     }
 
+    public static Blueprint clipboardBlueprint() {
+        return clipboardBlueprint;
+    }
+
+    public static PalettedVolume<BlockState, CompoundTag> clipboardBaseVolume() {
+        return baseVolume;
+    }
+
     public static PlacementStage stage() {
         return hasClipboard() ? stage : PlacementStage.INACTIVE;
     }

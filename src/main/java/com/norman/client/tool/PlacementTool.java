@@ -7,9 +7,16 @@ import com.norman.client.viewport.BlueprintPreviewMesh;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
 import com.norman.client.viewport.ViewportPicking;
+import com.norman.openworldeditor.engine.core.blueprint.Blueprint;
+import com.norman.openworldeditor.engine.core.blueprint.BlueprintCodec;
+import com.norman.openworldeditor.engine.core.blueprint.BlueprintStorage;
+import com.norman.openworldeditor.engine.core.blueprint.BomCalculator;
+import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
+import com.norman.openworldeditor.engine.core.placement.BlueprintTerrainFitter;
 import com.norman.openworldeditor.engine.core.placement.PlacementStrokePlanner;
 import com.norman.openworldeditor.engine.core.volume.HorizontalTransform;
 import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
+import com.norman.openworldeditor.engine.world.BlockStateCodecHelper;
 import com.norman.openworldeditor.engine.world.BlockStateTransformHelper;
 import com.norman.openworldeditor.engine.world.compat.ModCompatRegistry;
 import net.minecraft.client.Minecraft;
@@ -20,8 +27,11 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import org.lwjgl.glfw.GLFW;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Placement tool (hotkey {@code 4}): DSP-inspired brush placement for single blocks and (in Phase 3)
@@ -53,14 +63,26 @@ public final class PlacementTool implements EditorTool {
     private HorizontalTransform transform = HorizontalTransform.IDENTITY;
 
     private BlockPos hoveredOrigin;
+    private boolean hoveredSnappedToDatum;
     private boolean stroking;
     private final List<BlockPos> previewOrigins = new ArrayList<>();
     private final List<BlockPos> conflictCells = new ArrayList<>();
+    private final Set<Long> conflictingStampOrigins = new HashSet<>();
+    private int conflictingStampCount;
     private int totalConflictCount;
 
     private BlockState cachedBlockState;
     private HorizontalTransform cachedBlockTransform;
     private BlueprintPreviewMesh cachedBlockMesh;
+
+    private Blueprint loadedBlueprint;
+    private PalettedVolume<BlockState, CompoundTag> baseBlueprintVolume;
+    private BomCalculator.Bom blueprintBom = new BomCalculator.Bom(List.of(), 0);
+    private String blueprintName = "";
+    private boolean usePlacementSlot;
+    private PalettedVolume<BlockState, CompoundTag> cachedTransformedVolume;
+    private HorizontalTransform cachedTransformedTx;
+    private BlueprintPreviewMesh cachedBlueprintMesh;
     private int uiVersion;
 
     @Override
@@ -146,32 +168,159 @@ public final class PlacementTool implements EditorTool {
         }
     }
 
+    public boolean hasBlueprint() {
+        return baseBlueprintVolume != null;
+    }
+
+    public String blueprintName() {
+        return blueprintName;
+    }
+
+    public BomCalculator.Bom blueprintBom() {
+        return blueprintBom;
+    }
+
+    public int currentSizeX() {
+        return baseBlueprintVolume == null ? 1 : transform.transformedSizeX(
+                baseBlueprintVolume.sizeX(), baseBlueprintVolume.sizeZ());
+    }
+
+    public int currentSizeY() {
+        return baseBlueprintVolume == null ? 1 : baseBlueprintVolume.sizeY();
+    }
+
+    public int currentSizeZ() {
+        return baseBlueprintVolume == null ? 1 : transform.transformedSizeZ(
+                baseBlueprintVolume.sizeX(), baseBlueprintVolume.sizeZ());
+    }
+
+    public Set<Long> conflictingStampOrigins() {
+        return conflictingStampOrigins;
+    }
+
+    public int conflictingStampCount() {
+        return conflictingStampCount;
+    }
+
+    /** Loads a blueprint file directly into PlacementTool (Blueprint Mode) and uploads it. */
+    public boolean loadBlueprintFile(Minecraft client, Path file) {
+        try {
+            Blueprint bp = BlueprintStorage.load(file);
+            byte[] canonicalBytes = BlueprintCodec.write(bp);
+            int missingBlocks = BlockStateTransformHelper.countUnknownBlocks(bp);
+            PalettedVolume<BlockState, CompoundTag> live = BlockStateTransformHelper.fromBlueprint(bp);
+            ClientBlueprintPreview.cancel();
+            this.loadedBlueprint = bp;
+            this.baseBlueprintVolume = live;
+            this.blueprintBom = BomCalculator.compute(bp.volume());
+            this.blueprintName = bp.metadata().name();
+            this.usePlacementSlot = true;
+            this.mode = Mode.BLUEPRINT;
+            this.transform = HorizontalTransform.IDENTITY;
+            this.cachedTransformedVolume = null;
+            this.cachedTransformedTx = null;
+            this.cachedBlueprintMesh = null;
+            this.stroking = false;
+            this.strokePlanner.clear();
+            EditorClientNetwork.uploadBlueprint(bp.metadata().name(), canonicalBytes, true);
+            EditorTools.select(EditorTools.PLACEMENT);
+            rebuildPreviewOrigins(client);
+            uiVersion++;
+            if (client != null && client.player != null) {
+                String warn = missingBlocks > 0 ? "（已跳过 " + missingBlocks + " 个未安装模组方块）" : "";
+                client.player.sendOverlayMessage(Component.literal(
+                        "已载入至放置工具：" + bp.metadata().name() + "（"
+                                + bp.metadata().sizeX() + "×" + bp.metadata().sizeY() + "×" + bp.metadata().sizeZ()
+                                + "，共 " + blueprintBom.totalNonAirBlocks() + " 格）" + warn));
+            }
+            return true;
+        } catch (Exception e) {
+            if (client != null && client.player != null) {
+                client.player.sendOverlayMessage(Component.literal("读取蓝图失败: " + e.getMessage()));
+            }
+            return false;
+        }
+    }
+
+    /** Loads the active clipboard blueprint into PlacementTool (Blueprint Mode). */
+    public boolean loadFromClipboard(Minecraft client) {
+        if (!ClientBlueprintPreview.hasClipboard()) {
+            if (client != null && client.player != null) {
+                client.player.sendOverlayMessage(Component.literal("剪贴板为空，请先 Ctrl+C 复制或导入蓝图"));
+            }
+            return false;
+        }
+        ClientBlueprintPreview.cancel();
+        this.loadedBlueprint = ClientBlueprintPreview.clipboardBlueprint();
+        this.baseBlueprintVolume = ClientBlueprintPreview.clipboardBaseVolume();
+        this.blueprintBom = ClientBlueprintPreview.clipboardBom();
+        this.blueprintName = ClientBlueprintPreview.clipboardName();
+        this.usePlacementSlot = false;
+        this.mode = Mode.BLUEPRINT;
+        this.transform = HorizontalTransform.IDENTITY;
+        this.cachedTransformedVolume = null;
+        this.cachedTransformedTx = null;
+        this.cachedBlueprintMesh = null;
+        this.stroking = false;
+        this.strokePlanner.clear();
+        EditorTools.select(EditorTools.PLACEMENT);
+        rebuildPreviewOrigins(client);
+        uiVersion++;
+        if (client != null && client.player != null) {
+            client.player.sendOverlayMessage(Component.literal(
+                    "已从剪贴板载入至放置工具：" + blueprintName));
+        }
+        return true;
+    }
+
+    public void switchToBlockMode() {
+        if (mode == Mode.BLOCK) {
+            return;
+        }
+        mode = Mode.BLOCK;
+        stroking = false;
+        strokePlanner.clear();
+        rebuildPreviewOrigins(Minecraft.getInstance());
+        uiVersion++;
+    }
+
     public HorizontalTransform transform() {
         return transform;
     }
 
     public void rotateCw90() {
         transform = transform.rotateCw90();
-        cachedBlockMesh = null;
+        invalidateTransformCaches();
+        refreshConflicts(Minecraft.getInstance());
         uiVersion++;
     }
 
     public void rotateCcw90() {
         transform = transform.rotateCcw90();
-        cachedBlockMesh = null;
+        invalidateTransformCaches();
+        refreshConflicts(Minecraft.getInstance());
         uiVersion++;
     }
 
     public void mirrorX() {
         transform = transform.mirrorWorldX();
-        cachedBlockMesh = null;
+        invalidateTransformCaches();
+        refreshConflicts(Minecraft.getInstance());
         uiVersion++;
     }
 
     public void mirrorZ() {
         transform = transform.mirrorWorldZ();
-        cachedBlockMesh = null;
+        invalidateTransformCaches();
+        refreshConflicts(Minecraft.getInstance());
         uiVersion++;
+    }
+
+    private void invalidateTransformCaches() {
+        cachedBlockMesh = null;
+        cachedTransformedVolume = null;
+        cachedTransformedTx = null;
+        cachedBlueprintMesh = null;
     }
 
     public boolean isStroking() {
@@ -194,8 +343,19 @@ public final class PlacementTool implements EditorTool {
         return BlockStateTransformHelper.transformState(ClientBlockPalette.selected(), transform);
     }
 
-    /** Returns the baked 1×1×1 mesh for the active palette block under current horizontal transform. */
+    /** Returns the baked ghost mesh for either the active block or the active blueprint. */
     public BlueprintPreviewMesh ensureMesh(Minecraft client) {
+        if (mode == Mode.BLUEPRINT && baseBlueprintVolume != null) {
+            PalettedVolume<BlockState, CompoundTag> vol = ensureTransformedBlueprintVolume();
+            if (vol == null) {
+                return null;
+            }
+            if (cachedBlueprintMesh != null && transform.equals(cachedTransformedTx)) {
+                return cachedBlueprintMesh;
+            }
+            cachedBlueprintMesh = BlueprintPreviewMesh.bake(client, vol);
+            return cachedBlueprintMesh;
+        }
         BlockState effective = effectiveBlockState();
         if (effective.isAir()) {
             return null;
@@ -214,6 +374,19 @@ public final class PlacementTool implements EditorTool {
         return cachedBlockMesh;
     }
 
+    private PalettedVolume<BlockState, CompoundTag> ensureTransformedBlueprintVolume() {
+        if (baseBlueprintVolume == null) {
+            return null;
+        }
+        if (cachedTransformedVolume == null || !transform.equals(cachedTransformedTx)) {
+            cachedTransformedVolume = BlockStateTransformHelper.transformVolume(
+                    baseBlueprintVolume, transform, CopyStrategy.FULL_DATA);
+            cachedTransformedTx = transform;
+            cachedBlueprintMesh = null;
+        }
+        return cachedTransformedVolume;
+    }
+
     public void cancelStroke() {
         if (!stroking) {
             return;
@@ -227,12 +400,17 @@ public final class PlacementTool implements EditorTool {
     public void resetSessionState() {
         onDeactivate();
         mode = Mode.BLOCK;
+        loadedBlueprint = null;
+        baseBlueprintVolume = null;
+        blueprintBom = new BomCalculator.Bom(List.of(), 0);
+        blueprintName = "";
+        usePlacementSlot = false;
         forcePlace = false;
         protectBlueprintAir = false;
         smartCopy = false;
         tilingSpacing = 0;
         transform = HorizontalTransform.IDENTITY;
-        cachedBlockMesh = null;
+        invalidateTransformCaches();
         cachedBlockState = null;
         uiVersion++;
     }
@@ -271,13 +449,20 @@ public final class PlacementTool implements EditorTool {
             client.player.sendOverlayMessage(Component.translatable("message.openworldeditor.edit_busy"));
             return true;
         }
-        BlockPos target = resolveTargetBlockPos(client, mouseX, mouseY);
+        BlockPos target = resolveTargetOrigin(client, mouseX, mouseY);
         if (target == null) {
             return true;
         }
         hoveredOrigin = target;
         stroking = true;
-        strokePlanner.beginBlockStroke(target.getX(), target.getY(), target.getZ());
+        if (mode == Mode.BLUEPRINT && hasBlueprint()) {
+            strokePlanner.beginBlueprintStroke(
+                    target.getX(), target.getY(), target.getZ(),
+                    currentSizeX(), currentSizeY(), currentSizeZ(),
+                    tilingSpacing);
+        } else {
+            strokePlanner.beginBlockStroke(target.getX(), target.getY(), target.getZ());
+        }
         rebuildPreviewOrigins(client);
         uiVersion++;
         return true;
@@ -328,14 +513,17 @@ public final class PlacementTool implements EditorTool {
         stroking = false;
         strokePlanner.clear();
         hoveredOrigin = null;
+        hoveredSnappedToDatum = false;
         previewOrigins.clear();
         conflictCells.clear();
+        conflictingStampOrigins.clear();
+        conflictingStampCount = 0;
         totalConflictCount = 0;
         airTargetMode = false;
     }
 
     private void updateTargetFromCursor(Minecraft client, double mouseX, double mouseY) {
-        BlockPos target = resolveTargetBlockPos(client, mouseX, mouseY);
+        BlockPos target = resolveTargetOrigin(client, mouseX, mouseY);
         if ((target == null && hoveredOrigin == null) || (target != null && target.equals(hoveredOrigin))) {
             return;
         }
@@ -344,18 +532,68 @@ public final class PlacementTool implements EditorTool {
     }
 
     private void updateStrokeFromCursor(Minecraft client, double mouseX, double mouseY) {
-        BlockPos target = resolveTargetBlockPos(client, mouseX, mouseY);
+        BlockPos target = resolveTargetOrigin(client, mouseX, mouseY);
         if (target == null) {
             return;
         }
         hoveredOrigin = target;
-        strokePlanner.advanceBlockStroke(target.getX(), target.getY(), target.getZ());
+        if (mode == Mode.BLUEPRINT && hasBlueprint()) {
+            final int sx = currentSizeX();
+            final int sy = currentSizeY();
+            final int sz = currentSizeZ();
+            final boolean fitTerrain = !airTargetMode && !hoveredSnappedToDatum;
+            BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
+            strokePlanner.advanceBlueprintStroke(target.getX(), target.getY(), target.getZ(), (ox, hintY, oz) -> {
+                if (!fitTerrain || client.level == null) {
+                    return hintY;
+                }
+                return BlueprintTerrainFitter.fitY(ox, hintY, oz, sx, sy, sz,
+                        (x, y, z) -> !client.level.getBlockState(probe.set(x, y, z)).isAir());
+            });
+        } else {
+            strokePlanner.advanceBlockStroke(target.getX(), target.getY(), target.getZ());
+        }
         rebuildPreviewOrigins(client);
         uiVersion++;
     }
 
     private void commitStroke(Minecraft client) {
         stroking = false;
+        if (mode == Mode.BLUEPRINT && hasBlueprint()) {
+            List<PlacementStrokePlanner.BlueprintStamp> stamps = List.copyOf(strokePlanner.blueprintStamps());
+            strokePlanner.clear();
+            if (stamps.isEmpty() || client == null || client.level == null) {
+                rebuildPreviewOrigins(client);
+                uiVersion++;
+                return;
+            }
+            if (ClientHistoryManager.isServerBusy()) {
+                if (client.player != null) {
+                    client.player.sendOverlayMessage(Component.translatable("message.openworldeditor.edit_busy"));
+                }
+                rebuildPreviewOrigins(client);
+                uiVersion++;
+                return;
+            }
+            long[] packedOrigins = new long[stamps.size()];
+            for (int i = 0; i < stamps.size(); i++) {
+                var s = stamps.get(i);
+                packedOrigins[i] = BlockPos.asLong(s.ox(), s.oy(), s.oz());
+            }
+            ClientHistoryManager.markServerRequestStarted();
+            EditorClientNetwork.sendPlaceBlueprintStroke(
+                    packedOrigins,
+                    transform.mirror(),
+                    transform.rotation(),
+                    protectBlueprintAir,
+                    forcePlace,
+                    smartCopy,
+                    usePlacementSlot);
+            rebuildPreviewOrigins(client);
+            uiVersion++;
+            return;
+        }
+
         List<PlacementStrokePlanner.GridPoint> pts = List.copyOf(strokePlanner.blockPoints());
         strokePlanner.clear();
         if (pts.isEmpty() || client == null || client.level == null) {
@@ -377,7 +615,7 @@ public final class PlacementTool implements EditorTool {
             packed[i] = BlockPos.asLong(p.x(), p.y(), p.z());
         }
         BlockState effective = effectiveBlockState();
-        var stateId = com.norman.openworldeditor.engine.world.BlockStateCodecHelper.toBlockStateId(effective);
+        var stateId = BlockStateCodecHelper.toBlockStateId(effective);
         byte[] compatBytes = ClientBlockPalette.selectedCompatBytes();
         String blockName = ModCompatRegistry.formatPaletteLabel(
                 effective, ClientBlockPalette.selectedEntry().compatTag()).getString();
@@ -392,8 +630,14 @@ public final class PlacementTool implements EditorTool {
     private void rebuildPreviewOrigins(Minecraft client) {
         previewOrigins.clear();
         if (stroking) {
-            for (var p : strokePlanner.blockPoints()) {
-                previewOrigins.add(new BlockPos(p.x(), p.y(), p.z()));
+            if (mode == Mode.BLUEPRINT && hasBlueprint()) {
+                for (var s : strokePlanner.blueprintStamps()) {
+                    previewOrigins.add(new BlockPos(s.ox(), s.oy(), s.oz()));
+                }
+            } else {
+                for (var p : strokePlanner.blockPoints()) {
+                    previewOrigins.add(new BlockPos(p.x(), p.y(), p.z()));
+                }
             }
         } else if (hoveredOrigin != null) {
             previewOrigins.add(hoveredOrigin);
@@ -403,8 +647,50 @@ public final class PlacementTool implements EditorTool {
 
     private void refreshConflicts(Minecraft client) {
         conflictCells.clear();
+        conflictingStampOrigins.clear();
+        conflictingStampCount = 0;
         totalConflictCount = 0;
         if (client == null || client.level == null) {
+            return;
+        }
+        if (mode == Mode.BLUEPRINT && hasBlueprint()) {
+            PalettedVolume<BlockState, CompoundTag> vol = ensureTransformedBlueprintVolume();
+            if (vol == null) {
+                return;
+            }
+            int sx = vol.sizeX();
+            int sy = vol.sizeY();
+            int sz = vol.sizeZ();
+            BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
+            for (BlockPos origin : previewOrigins) {
+                boolean stampConflict = false;
+                int perStampShown = 0;
+                for (int ly = 0; ly < sy; ly++) {
+                    int wy = origin.getY() + ly;
+                    for (int lz = 0; lz < sz; lz++) {
+                        int wz = origin.getZ() + lz;
+                        for (int lx = 0; lx < sx; lx++) {
+                            BlockState bpState = vol.get(lx, ly, lz);
+                            if (!protectBlueprintAir && (bpState == null || bpState.isAir())) {
+                                continue;
+                            }
+                            probe.set(origin.getX() + lx, wy, wz);
+                            if (!client.level.getBlockState(probe).isAir()) {
+                                totalConflictCount++;
+                                stampConflict = true;
+                                if (perStampShown < 1024 && conflictCells.size() < 4096) {
+                                    conflictCells.add(probe.immutable());
+                                    perStampShown++;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (stampConflict) {
+                    conflictingStampOrigins.add(origin.asLong());
+                    conflictingStampCount++;
+                }
+            }
             return;
         }
         for (BlockPos pos : previewOrigins) {
@@ -417,10 +703,49 @@ public final class PlacementTool implements EditorTool {
         }
     }
 
-    private BlockPos resolveTargetBlockPos(Minecraft client, double mouseX, double mouseY) {
+    private BlockPos resolveTargetOrigin(Minecraft client, double mouseX, double mouseY) {
         if (client == null || client.level == null) {
             return null;
         }
+        if (mode == Mode.BLUEPRINT && hasBlueprint()) {
+            int sx = currentSizeX();
+            int sy = currentSizeY();
+            int sz = currentSizeZ();
+            if (airTargetMode) {
+                hoveredSnappedToDatum = false;
+                BlockPos air = ViewportPicking.pickAirBlock(client, mouseX, mouseY, airTargetDistance);
+                return air == null ? null : new BlockPos(air.getX() - sx / 2, air.getY(), air.getZ() - sz / 2);
+            }
+            ViewportPicking.SurfacePick solid =
+                    ViewportPicking.pickSolidSurface(client, mouseX, mouseY, ViewportPicking.REACH_BLOCKS);
+            ViewportPicking.SurfacePick datum = null;
+            if (EditorTools.FOUNDATION.isDatumInitialized() && EditorTools.FOUNDATION.isGridVisible()) {
+                int datumY = EditorTools.FOUNDATION.datumY();
+                datum = ViewportPicking.pickHorizontalPlaneSurface(
+                        client, mouseX, mouseY, datumY + 1.0, datumY + 1, ViewportPicking.REACH_BLOCKS);
+            }
+            if (solid == null && datum == null) {
+                return null;
+            }
+            if (datum != null && (solid == null || datum.distance() < solid.distance())) {
+                lastSnapDistance = datum.distance();
+                hoveredSnappedToDatum = true;
+                return new BlockPos(
+                        datum.pos().getX() - sx / 2,
+                        datum.surfaceY(),
+                        datum.pos().getZ() - sz / 2);
+            }
+            lastSnapDistance = solid.distance();
+            hoveredSnappedToDatum = false;
+            int ox = solid.pos().getX() - sx / 2;
+            int oz = solid.pos().getZ() - sz / 2;
+            BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
+            int fittedY = BlueprintTerrainFitter.fitY(ox, solid.surfaceY(), oz, sx, sy, sz,
+                    (x, y, z) -> !client.level.getBlockState(probe.set(x, y, z)).isAir());
+            return new BlockPos(ox, fittedY, oz);
+        }
+
+        hoveredSnappedToDatum = false;
         if (airTargetMode) {
             return ViewportPicking.pickAirBlock(client, mouseX, mouseY, airTargetDistance);
         }
@@ -437,6 +762,7 @@ public final class PlacementTool implements EditorTool {
         }
         if (datum != null && (adj == null || datum.distance() < adj.distance())) {
             lastSnapDistance = datum.distance();
+            hoveredSnappedToDatum = true;
             return new BlockPos(datum.pos().getX(), datum.surfaceY(), datum.pos().getZ());
         }
         lastSnapDistance = adj.distance();

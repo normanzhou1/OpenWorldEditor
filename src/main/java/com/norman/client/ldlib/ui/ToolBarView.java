@@ -67,6 +67,13 @@ public class ToolBarView extends View {
 
     private final Label placementCarrierLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 8.0f);
     private final Label placementAirLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.5f);
+    private final Button placementImportButton = smallActionButton("导入蓝图");
+    private final Button placementClipboardButton = smallActionButton("载入剪贴板");
+    private final Button placementSwitchBlockButton = smallActionButton("切回单方块模式");
+    private final UIElement placementBlueprintControls = optionsColumn();
+    private final TextField placementSpacingField = new TextField();
+    private final Button placementProtectAirButton = smallActionButton("保护蓝图内空气：关");
+    private final Button placementSmartCopyButton = smallActionButton("智能防刷物：关");
     private final Button placementAirButton = smallActionButton("切换浮空选点 (X)");
     private final Button placementForceButton = smallActionButton("强制放置：关");
     private final Label placementConflictLabel = AxiomTheme.label(Component.empty(), 0xFFFF6E6E, 7.5f);
@@ -465,25 +472,105 @@ public class ToolBarView extends View {
             syncPlacementOptions(true);
         });
 
+        var importRow = twoButtonsRow(placementImportButton, placementClipboardButton);
+        placementImportButton.setOnClick(e -> BlueprintDialog.showLoadDialog(
+                getModularUI(), () -> syncPlacementOptions(true)));
+        placementClipboardButton.setOnClick(e -> {
+            EditorTools.PLACEMENT.loadFromClipboard(Minecraft.getInstance());
+            syncPlacementOptions(true);
+        });
+        placementSwitchBlockButton.setOnClick(e -> {
+            EditorTools.PLACEMENT.switchToBlockMode();
+            syncPlacementOptions(true);
+        });
+
+        var spacingRow = new UIElement();
+        spacingRow.layout(layout -> layout
+                .widthPercent(100)
+                .height(15)
+                .flexDirection(FlexDirection.ROW)
+                .alignItems(AlignItems.CENTER)
+                .gapAll(2));
+        var spacingCaption = AxiomTheme.label(Component.literal("密铺间距"), AxiomTheme.TEXT_MUTED, 7.5f);
+        spacingCaption.layout(layout -> layout.width(34));
+        var spMinus = smallActionButton("-1");
+        spMinus.layout(layout -> layout.width(18).height(14));
+        spMinus.setOnClick(e -> {
+            EditorTools.PLACEMENT.setTilingSpacing(EditorTools.PLACEMENT.tilingSpacing() - 1);
+            syncPlacementOptions(true);
+        });
+        placementSpacingField.setAnyString();
+        placementSpacingField.layout(layout -> layout.flex(1).height(14));
+        placementSpacingField.addEventListener(UIEvents.KEY_DOWN, event -> {
+            if (event.keyCode == GLFW.GLFW_KEY_ENTER || event.keyCode == GLFW.GLFW_KEY_KP_ENTER) {
+                commitPlacementSpacingField();
+                if (getModularUI() != null) {
+                    getModularUI().clearFocus();
+                }
+                event.stopPropagation();
+            }
+        });
+        placementSpacingField.addEventListener(UIEvents.BLUR, event -> commitPlacementSpacingField());
+        var spPlus = smallActionButton("+1");
+        spPlus.layout(layout -> layout.width(18).height(14));
+        spPlus.setOnClick(e -> {
+            EditorTools.PLACEMENT.setTilingSpacing(EditorTools.PLACEMENT.tilingSpacing() + 1);
+            syncPlacementOptions(true);
+        });
+        spacingRow.addChildren(spacingCaption, spMinus, placementSpacingField, spPlus);
+
+        placementProtectAirButton.setOnClick(e -> {
+            EditorTools.PLACEMENT.toggleProtectBlueprintAir();
+            syncPlacementOptions(true);
+        });
+        placementSmartCopyButton.setOnClick(e -> {
+            EditorTools.PLACEMENT.toggleSmartCopy();
+            syncPlacementOptions(true);
+        });
+
+        placementBlueprintControls.addChildren(
+                placementSwitchBlockButton,
+                spacingRow,
+                placementProtectAirButton,
+                placementSmartCopyButton);
+
         var rotRow = twoButtonsRow(
                 smallActionButton("旋转 90° (R)"),
                 smallActionButton("X 镜像 (F)"));
         ((Button) rotRow.getChildren().get(0)).setOnClick(e -> EditorTools.PLACEMENT.rotateCw90());
         ((Button) rotRow.getChildren().get(1)).setOnClick(e -> EditorTools.PLACEMENT.mirrorX());
 
+        var rotRow2 = twoButtonsRow(
+                smallActionButton("逆时针 (Shift+R)"),
+                smallActionButton("Z 镜像 (Shift+F)"));
+        ((Button) rotRow2.getChildren().get(0)).setOnClick(e -> EditorTools.PLACEMENT.rotateCcw90());
+        ((Button) rotRow2.getChildren().get(1)).setOnClick(e -> EditorTools.PLACEMENT.mirrorZ());
+
         content.addChildren(name,
                 placementCarrierLabel,
+                importRow,
+                placementBlueprintControls,
                 placementAirLabel,
                 placementAirButton,
                 placementForceButton,
                 rotRow,
+                rotRow2,
                 placementConflictLabel,
                 hint("左键按住拖拽：沿轨迹密集排布虚影"),
                 hint("往回拖拽：擦除接触到的虚影"),
                 hint("松开左键：一次确认建造（1 条历史）"),
-                hint("Esc：取消本次拖拽 · Ctrl+滚轮浮空 · X恢复吸附"),
-                hint("R / Shift+R 旋转 · F / Shift+F 镜像"));
+                hint("蓝图自动贴合地形 · Esc取消本次拖拽"),
+                hint("Ctrl+滚轮浮空 · X恢复吸附 · R/F旋转镜像"));
         return content;
+    }
+
+    private void commitPlacementSpacingField() {
+        try {
+            int val = Integer.parseInt(placementSpacingField.getValue().trim());
+            EditorTools.PLACEMENT.setTilingSpacing(val);
+        } catch (NumberFormatException ignored) {
+        }
+        syncPlacementOptions(true);
     }
 
     private static Button smallActionButton(String initialText) {
@@ -636,18 +723,38 @@ public class ToolBarView extends View {
         shownPlacementVersion = v;
         shownPlacementPalette = paletteKey;
 
-        String blockName = com.norman.openworldeditor.engine.world.compat.ModCompatRegistry
-                .formatPaletteLabel(p.effectiveBlockState(), ClientBlockPalette.selectedEntry().compatTag())
-                .getString();
-        placementCarrierLabel.setText(Component.literal("模式：单方块 · " + blockName));
+        boolean isBlueprint = p.mode() == PlacementTool.Mode.BLUEPRINT && p.hasBlueprint();
+        placementBlueprintControls.setDisplay(isBlueprint);
+        if (isBlueprint) {
+            placementCarrierLabel.setText(Component.literal(String.format("蓝图：%s · %d×%d×%d (%d 格) · %s",
+                    p.blueprintName(),
+                    p.currentSizeX(), p.currentSizeY(), p.currentSizeZ(),
+                    p.blueprintBom().totalNonAirBlocks(),
+                    p.transform().describe())));
+            if (!placementSpacingField.isFocused()) {
+                placementSpacingField.setText(String.valueOf(p.tilingSpacing()));
+            }
+            boolean protectAir = p.isProtectBlueprintAir();
+            placementProtectAirButton.setText(Component.literal(protectAir ? "保护蓝图内空气：开" : "保护蓝图内空气：关"));
+            placementProtectAirButton.buttonStyle(style -> style
+                    .baseTexture(AxiomTheme.fill(protectAir ? EMERALD_BASE : AxiomTheme.CELL))
+                    .hoverTexture(AxiomTheme.fill(protectAir ? EMERALD_HOVER : AxiomTheme.HEADER))
+                    .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
+            placementSmartCopyButton.setText(Component.literal(p.isSmartCopy() ? "智能防刷物：开" : "智能防刷物：关"));
+        } else {
+            String blockName = com.norman.openworldeditor.engine.world.compat.ModCompatRegistry
+                    .formatPaletteLabel(p.effectiveBlockState(), ClientBlockPalette.selectedEntry().compatTag())
+                    .getString();
+            placementCarrierLabel.setText(Component.literal("模式：单方块 · " + blockName));
+        }
 
         if (p.isAirTargetMode()) {
             long dist = Math.round(p.airTargetDistance());
             placementAirLabel.setText(Component.literal("吸附：浮空 (" + dist + " 格)"));
             placementAirLabel.textStyle(style -> style.textColor(0xFF7CC8FF));
-            placementAirButton.setText(Component.literal("恢复吸附邻格/绿网 (X)"));
+            placementAirButton.setText(Component.literal(isBlueprint ? "恢复地形/绿网贴合 (X)" : "恢复吸附邻格/绿网 (X)"));
         } else {
-            placementAirLabel.setText(Component.literal("吸附：方块 6 邻格 / 绿网"));
+            placementAirLabel.setText(Component.literal(isBlueprint ? "吸附：地形贴合 / 绿网" : "吸附：方块 6 邻格 / 绿网"));
             placementAirLabel.textStyle(style -> style.textColor(AxiomTheme.TEXT_MUTED));
             placementAirButton.setText(Component.literal("切换浮空选点 (X)"));
         }
@@ -662,9 +769,15 @@ public class ToolBarView extends View {
         int conflicts = p.totalConflictCount();
         placementConflictLabel.setDisplay(conflicts > 0);
         if (conflicts > 0) {
-            placementConflictLabel.setText(Component.literal(forcePlace
-                    ? "冲突 " + conflicts + " 格（强制放置将覆盖）"
-                    : "冲突 " + conflicts + " 格（非强制将跳过）"));
+            if (isBlueprint) {
+                placementConflictLabel.setText(Component.literal(forcePlace
+                        ? "冲突 " + conflicts + " 格 / " + p.conflictingStampCount() + " 份（强制覆盖）"
+                        : "冲突 " + conflicts + " 格 / " + p.conflictingStampCount() + " 份（整份跳过）"));
+            } else {
+                placementConflictLabel.setText(Component.literal(forcePlace
+                        ? "冲突 " + conflicts + " 格（强制放置将覆盖）"
+                        : "冲突 " + conflicts + " 格（非强制将跳过）"));
+            }
         }
     }
 

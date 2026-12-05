@@ -352,7 +352,7 @@ public final class BlueprintDialog {
 
             row.addChildren(title, sub);
             row.setOnClick(e -> {
-                if (ClientBlueprintPreview.loadBlueprint(client, entry.path()) && onLoaded != null) {
+                if (EditorTools.PLACEMENT.loadBlueprintFile(client, entry.path()) && onLoaded != null) {
                     onLoaded.run();
                 }
                 modularUI.clearFocus();

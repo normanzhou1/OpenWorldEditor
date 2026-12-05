@@ -10,6 +10,7 @@ import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTools;
+import com.norman.client.tool.PlacementTool;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
 import dev.vfyjxf.taffy.style.AlignContent;
@@ -110,12 +111,16 @@ public class StatusBarView extends View {
                         "    ·    " + prefix + "基准平面 Y=" + EditorTools.FOUNDATION.datumY()));
             } else if (EditorTools.active() == EditorTools.PLACEMENT) {
                 var p = EditorTools.PLACEMENT;
+                boolean bp = p.mode() == PlacementTool.Mode.BLUEPRINT && p.hasBlueprint();
+                String modeStr = bp ? "[蓝图 间距" + p.tilingSpacing() + "]" : "[单方块]";
                 String snap = p.isAirTargetMode()
                         ? "浮空 " + Math.round(p.airTargetDistance()) + " 格"
-                        : "邻格/绿网吸附";
-                String stroke = p.isStroking() ? " · 虚影 " + p.previewOrigins().size() + " 格" : "";
+                        : (bp ? "地形/绿网贴合" : "邻格/绿网吸附");
+                String stroke = p.isStroking()
+                        ? " · 虚影 " + p.previewOrigins().size() + (bp ? " 份" : " 格")
+                        : "";
                 String conflict = p.totalConflictCount() > 0 ? " · 冲突 " + p.totalConflictCount() + " 格" : "";
-                text = text.copy().append(Component.literal("    ·    " + snap + stroke + conflict));
+                text = text.copy().append(Component.literal("    ·    " + modeStr + " " + snap + stroke + conflict));
             }
             if (EditorTools.BOX_SELECT.isSelectionLocked()) {
                 text = text.copy().append(Component.literal("    ·    选区已固定 (Enter解锁 / Esc取消)"));
