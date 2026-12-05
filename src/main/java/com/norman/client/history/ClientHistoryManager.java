@@ -1,6 +1,7 @@
 package com.norman.client.history;
 
 import com.norman.client.EditorClientNetwork;
+import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.openworldeditor.engine.core.history.EditorHistoryTimeline;
@@ -59,10 +60,19 @@ public final class ClientHistoryManager {
     }
 
     public static boolean canUndo() {
+        if (ClientBlueprintPreview.canRevertToCoarse()) {
+            return true;
+        }
+        if (ClientBlueprintPreview.isCoarseStage()) {
+            return false;
+        }
         return !isServerBusy() && TIMELINE.canUndo();
     }
 
     public static boolean canRedo() {
+        if (ClientBlueprintPreview.isPreviewActive()) {
+            return false;
+        }
         return !isServerBusy() && TIMELINE.canRedo();
     }
 
@@ -163,9 +173,13 @@ public final class ClientHistoryManager {
         version++;
     }
 
-    /** Steps one entry backward (`Ctrl+Z`). */
+    /** Steps one entry backward (`Ctrl+Z`), or reverts fine-tune placement back to coarse mode. */
     public static void undo(Minecraft client) {
-        if (!canUndo()) {
+        if (ClientBlueprintPreview.canRevertToCoarse()) {
+            ClientBlueprintPreview.revertToCoarse(client);
+            return;
+        }
+        if (ClientBlueprintPreview.isCoarseStage() || !canUndo()) {
             return;
         }
         jumpTo(client, TIMELINE.currentIndex() - 1);
@@ -173,7 +187,7 @@ public final class ClientHistoryManager {
 
     /** Steps one entry forward (`Ctrl+Y` / `Ctrl+Shift+Z`). */
     public static void redo(Minecraft client) {
-        if (!canRedo()) {
+        if (ClientBlueprintPreview.isPreviewActive() || !canRedo()) {
             return;
         }
         jumpTo(client, TIMELINE.currentIndex() + 1);

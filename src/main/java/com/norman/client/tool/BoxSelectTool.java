@@ -23,10 +23,13 @@ import java.util.Optional;
 /**
  * Box selection tool:
  * <ul>
- *   <li>Left-click places corner 1 / corner 2 (3rd click restarts), either snapped to solid blocks
- *       or in floating air-block mode (engaged via {@code Ctrl + Scroll} or {@code X}).</li>
- *   <li>All 8 corners can be clicked to attach 3-axis resize arrows, and the box center exposes
- *       a coarse-drag cube, 3-axis translation arrows, and a 90° horizontal rotation ring.</li>
+ *   <li>Left-click places corner 1 / corner 2 (cancelled via {@code Esc} / {@code Del}, never a
+ *       3rd click), either snapped to solid blocks or in floating air-block mode ({@code Ctrl + Scroll}
+ *       or {@code X}).</li>
+ *   <li>Once a selection box is active, left-drag on empty space pans the camera (same as Camera
+ *       Move), and the white block hover wireframe is hidden.</li>
+ *   <li>All 8 corners can be dragged directly in 3D or clicked to expose 3-axis resize arrows, and
+ *       the box center exposes a coarse-drag cube, 3-axis translation arrows, and a 90° rotation ring.</li>
  * </ul>
  */
 public final class BoxSelectTool implements EditorTool {
@@ -55,6 +58,7 @@ public final class BoxSelectTool implements EditorTool {
 
     private boolean draggingGizmo;
     private boolean draggingCenter;
+    private boolean draggingCorner;
     private boolean draggingRotateRing;
     private ActiveHandle dragHandleKind = ActiveHandle.CORNER;
     private SelectionGizmoMath.Axis dragAxis;
@@ -73,6 +77,7 @@ public final class BoxSelectTool implements EditorTool {
     private long pendingSubmittedAtNanos;
 
     private boolean selectionLocked;
+    private boolean awaitingSecondCorner;
 
     @Override
     public String id() {
@@ -146,13 +151,52 @@ public final class BoxSelectTool implements EditorTool {
         return hoveredRotateRing;
     }
 
-    /** True while dragging any selection gizmo (corner arrow, center cube, center arrow, or rotation ring). */
+    /** True while corner 1 is placed and waiting for corner 2. */
+    public boolean isAwaitingSecondCorner() {
+        return awaitingSecondCorner;
+    }
+
+    /** True once a two-corner (or UI/gizmo-edited) selection box is complete. */
+    public boolean hasCompletedSelection() {
+        return liveDisplayBox() != null && !awaitingSecondCorner;
+    }
+
+    /** Synchronizes local two-corner tracking with authoritative server selection updates. */
+    public void onServerSelectionState(SelectionStatePayload payload) {
+        if (payload == null || !payload.present()) {
+            awaitingSecondCorner = false;
+            hoveredAxis = null;
+            hoveredHandleCorner = null;
+            hoveredCenter = false;
+            hoveredRotateRing = false;
+        } else if (payload.volume() > 1L) {
+            awaitingSecondCorner = false;
+        }
+    }
+
+    /** Called when another tool (e.g. FoundationTool) places a selection corner. */
+    public void noteExternalCornerClick() {
+        awaitingSecondCorner = (liveDisplayBox() == null || !awaitingSecondCorner);
+        if (!awaitingSecondCorner) {
+            hoveredBlock = null;
+        }
+    }
+
+    /** True while dragging any selection gizmo (corner cube, corner arrow, center cube, center arrow, or ring). */
     public boolean isDraggingGizmo() {
-        return draggingGizmo || draggingCenter || draggingRotateRing;
+        return draggingGizmo || draggingCenter || draggingCorner || draggingRotateRing;
     }
 
     public boolean isDraggingCenter() {
         return draggingCenter;
+    }
+
+    public boolean isDraggingCorner() {
+        return draggingCorner;
+    }
+
+    public SelectionGizmoMath.Corner dragCorner() {
+        return dragCorner;
     }
 
     public boolean isDraggingRotateRing() {
@@ -199,7 +243,7 @@ public final class BoxSelectTool implements EditorTool {
             selectionLocked = false;
             return;
         }
-        if (liveDisplayBox() != null) {
+        if (hasCompletedSelection()) {
             selectionLocked = true;
             hoveredAxis = null;
             hoveredHandleCorner = null;
@@ -234,11 +278,12 @@ public final class BoxSelectTool implements EditorTool {
         applyBoxFromUi(client, SelectionGizmoMath.rotateBox90(current));
     }
 
-    /** Cancels any active selection on both client and server (hotkey: Delete/Backspace). */
+    /** Cancels any active selection on both client and server (hotkey: Esc / Delete / Backspace). */
     public void clearSelection() {
         cancelGizmoDrag();
         clearPendingSubmission();
         selectionLocked = false;
+        awaitingSecondCorner = false;
         hoveredAxis = null;
         hoveredHandleCorner = null;
         hoveredCenter = false;
@@ -253,6 +298,7 @@ public final class BoxSelectTool implements EditorTool {
         cancelGizmoDrag();
         clearPendingSubmission();
         selectionLocked = false;
+        awaitingSecondCorner = false;
         hoveredAxis = null;
         hoveredHandleCorner = null;
         hoveredCenter = false;
@@ -264,6 +310,7 @@ public final class BoxSelectTool implements EditorTool {
         onDeactivate();
         clearPendingSubmission();
         selectionLocked = false;
+        awaitingSecondCorner = false;
     }
 
     @Override
@@ -271,7 +318,7 @@ public final class BoxSelectTool implements EditorTool {
         var window = client.getWindow();
         boolean ctrlDown = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_CONTROL)
                 || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_CONTROL);
-        if (!ctrlDown) {
+        if (!ctrlDown || hasCompletedSelection() || isSelectionLocked()) {
             return false;
         }
         if (!airTargetMode) {
@@ -291,6 +338,10 @@ public final class BoxSelectTool implements EditorTool {
 
     @Override
     public boolean onMouseMove(Minecraft client, double mouseX, double mouseY) {
+        if (EditorCameraController.isPanning()) {
+            EditorCameraController.pan(client, mouseX, mouseY);
+            return true;
+        }
         if (isDraggingGizmo()) {
             updateGizmoDrag(client, mouseX, mouseY);
             return true;
@@ -304,42 +355,49 @@ public final class BoxSelectTool implements EditorTool {
     @Override
     public boolean onLeftDown(Minecraft client, double mouseX, double mouseY) {
         if (isSelectionLocked()) {
+            EditorCameraController.beginPan(client, mouseX, mouseY);
             return true;
         }
-        updateGizmoHover(client, mouseX, mouseY);
-        if (hoveredCenter && tryBeginCenterDrag(client, mouseX, mouseY)) {
-            return true;
-        }
-        if (hoveredAxis != null) {
-            if (activeHandle == ActiveHandle.CENTER
-                    ? tryBeginCenterAxisDrag(client, mouseX, mouseY, hoveredAxis)
-                    : tryBeginGizmoDrag(client, mouseX, mouseY, hoveredAxis)) {
+        if (hasCompletedSelection()) {
+            updateGizmoHover(client, mouseX, mouseY);
+            if (hoveredCenter && tryBeginCenterDrag(client, mouseX, mouseY)) {
                 return true;
             }
-        }
-        if (hoveredRotateRing && tryBeginRotateRingDrag(client, mouseX, mouseY)) {
-            return true;
-        }
-        if (hoveredHandleCorner != null) {
-            activeHandle = ActiveHandle.CORNER;
-            activeCorner = hoveredHandleCorner;
-            hoveredHandleCorner = null;
-            hoveredCenter = false;
-            hoveredRotateRing = false;
-            hoveredBlock = null;
+            if (hoveredAxis != null) {
+                if (activeHandle == ActiveHandle.CENTER
+                        ? tryBeginCenterAxisDrag(client, mouseX, mouseY, hoveredAxis)
+                        : tryBeginGizmoDrag(client, mouseX, mouseY, hoveredAxis)) {
+                    return true;
+                }
+            }
+            if (hoveredRotateRing && tryBeginRotateRingDrag(client, mouseX, mouseY)) {
+                return true;
+            }
+            if (hoveredHandleCorner != null && tryBeginCornerDrag(client, mouseX, mouseY, hoveredHandleCorner)) {
+                return true;
+            }
+            // Selection already exists: left-drag on empty space pans the camera (cancel via Esc/Del).
+            EditorCameraController.beginPan(client, mouseX, mouseY);
             return true;
         }
         BlockPos hit = pickTarget(client, mouseX, mouseY);
         hoveredBlock = hit;
         if (hit != null) {
+            awaitingSecondCorner = !awaitingSecondCorner;
             clearPendingSubmission();
             EditorClientNetwork.sendSelectionCorner(hit);
+            if (!awaitingSecondCorner) {
+                hoveredBlock = null;
+            }
         }
         return true;
     }
 
     @Override
     public boolean onLeftUp(Minecraft client, double mouseX, double mouseY) {
+        if (EditorCameraController.isPanning()) {
+            EditorCameraController.endPan();
+        }
         if (isDraggingGizmo()) {
             commitGizmoDrag();
         }
@@ -365,6 +423,7 @@ public final class BoxSelectTool implements EditorTool {
 
     @Override
     public void onDeactivate() {
+        EditorCameraController.endPan();
         cancelGizmoDrag();
         hoveredBlock = null;
         hoveredAxis = null;
@@ -383,12 +442,16 @@ public final class BoxSelectTool implements EditorTool {
             hoveredBlock = null;
             return;
         }
-        updateGizmoHover(client, mouseX, mouseY);
-        if (hoveredCenter || hoveredAxis != null || hoveredRotateRing || hoveredHandleCorner != null) {
+        if (hasCompletedSelection()) {
+            updateGizmoHover(client, mouseX, mouseY);
             hoveredBlock = null;
-        } else {
-            hoveredBlock = pickTarget(client, mouseX, mouseY);
+            return;
         }
+        hoveredAxis = null;
+        hoveredHandleCorner = null;
+        hoveredCenter = false;
+        hoveredRotateRing = false;
+        hoveredBlock = pickTarget(client, mouseX, mouseY);
     }
 
     private BlockPos pickTarget(Minecraft client, double mouseX, double mouseY) {
@@ -403,7 +466,7 @@ public final class BoxSelectTool implements EditorTool {
         hoveredCenter = false;
         hoveredRotateRing = false;
         BlockBox box = liveDisplayBox();
-        if (box == null || !isInsideImage(client, mouseX, mouseY)) {
+        if (box == null || awaitingSecondCorner || !isInsideImage(client, mouseX, mouseY)) {
             return;
         }
         EditorCamera camera = EditorViewport.camera();
@@ -427,7 +490,13 @@ public final class BoxSelectTool implements EditorTool {
             double[] p0 = SelectionGizmoMath.cornerWorldPos(box, activeCorner);
             double camDist = distance(camera.x(), camera.y(), camera.z(), p0[0], p0[1], p0[2]);
             double arrowLen = SelectionGizmoMath.arrowLength(camDist);
+            double activeCubeHalf = Math.max(0.12, Math.min(0.45, arrowLen * 0.07));
+            if (TransformGizmoMath.pickCenterHandle(rayOrigin, rayDir, p0, activeCubeHalf)) {
+                hoveredHandleCorner = activeCorner;
+                return;
+            }
             double threshold = arrowLen * GIZMO_PICK_RATIO;
+            double startOffset = arrowLen * 0.20;
 
             double bestDist = threshold;
             for (SelectionGizmoMath.Axis axis : SelectionGizmoMath.Axis.values()) {
@@ -435,7 +504,7 @@ public final class BoxSelectTool implements EditorTool {
                 double dist = SelectionGizmoMath.raySegmentDistance(
                         camera.x(), camera.y(), camera.z(),
                         rayDir[0], rayDir[1], rayDir[2],
-                        p0[0], p0[1], p0[2],
+                        p0[0] + u[0] * startOffset, p0[1] + u[1] * startOffset, p0[2] + u[2] * startOffset,
                         p0[0] + u[0] * arrowLen, p0[1] + u[1] * arrowLen, p0[2] + u[2] * arrowLen);
                 if (dist <= bestDist) {
                     bestDist = dist;
@@ -465,7 +534,9 @@ public final class BoxSelectTool implements EditorTool {
             }
             double[] q = SelectionGizmoMath.cornerWorldPos(box, corner);
             double cornerDist = distance(camera.x(), camera.y(), camera.z(), q[0], q[1], q[2]);
-            double cornerThreshold = SelectionGizmoMath.arrowLength(cornerDist) * GIZMO_PICK_RATIO;
+            double arrowLen = SelectionGizmoMath.arrowLength(cornerDist);
+            double cornerHalf = Math.max(0.10, Math.min(0.38, arrowLen * 0.06));
+            double cornerThreshold = Math.max(cornerHalf * 1.9, arrowLen * GIZMO_PICK_RATIO);
             double rayDist = SelectionGizmoMath.rayPointDistance(
                     camera.x(), camera.y(), camera.z(),
                     rayDir[0], rayDir[1], rayDir[2],
@@ -475,6 +546,46 @@ public final class BoxSelectTool implements EditorTool {
                 hoveredHandleCorner = corner;
             }
         }
+    }
+
+    private boolean tryBeginCornerDrag(
+            Minecraft client, double mouseX, double mouseY, SelectionGizmoMath.Corner corner) {
+        BlockBox box = liveDisplayBox();
+        if (box == null) {
+            return false;
+        }
+        activeHandle = ActiveHandle.CORNER;
+        activeCorner = corner;
+        hoveredHandleCorner = corner;
+        hoveredCenter = false;
+        hoveredRotateRing = false;
+        hoveredAxis = null;
+        hoveredBlock = null;
+
+        EditorCamera camera = EditorViewport.camera();
+        double[] rayOrigin = {camera.x(), camera.y(), camera.z()};
+        double[] rayDir = EditorCameraController.worldDirection(client, camera, mouseX, mouseY);
+        if (rayDir == null) {
+            return true;
+        }
+        double[] cornerPos = SelectionGizmoMath.cornerWorldPos(box, corner);
+        double[] planeNormal = camera.viewVector();
+        double[] hit = TransformGizmoMath.intersectViewPlane(rayOrigin, rayDir, cornerPos, planeNormal);
+        if (hit == null) {
+            return true;
+        }
+        draggingCorner = true;
+        draggingGizmo = false;
+        draggingCenter = false;
+        draggingRotateRing = false;
+        dragHandleKind = ActiveHandle.CORNER;
+        dragCorner = corner;
+        dragInitialBox = box;
+        dragPreviewBox = box;
+        dragOrigin = cornerPos;
+        dragPlaneNormal = planeNormal;
+        dragStartHit = hit;
+        return true;
     }
 
     private boolean tryBeginCenterDrag(Minecraft client, double mouseX, double mouseY) {
@@ -617,6 +728,21 @@ public final class BoxSelectTool implements EditorTool {
         if (ray == null) {
             return;
         }
+        if (draggingCorner) {
+            double[] hit = TransformGizmoMath.intersectViewPlane(
+                    rayOrigin, ray, dragOrigin, dragPlaneNormal);
+            if (hit != null) {
+                int dx = clampCoarseDelta((int) Math.round(hit[0] - dragStartHit[0]));
+                int dy = clampCoarseDelta((int) Math.round(hit[1] - dragStartHit[1]));
+                int dz = clampCoarseDelta((int) Math.round(hit[2] - dragStartHit[2]));
+                BlockBox candidate = SelectionGizmoMath.resizeCornerFree(
+                        dragInitialBox, dragCorner, dx, dy, dz);
+                if (SelectionLimits.DEFAULT.accepts(candidate)) {
+                    dragPreviewBox = candidate;
+                }
+            }
+            return;
+        }
         if (draggingCenter) {
             double[] hit = TransformGizmoMath.intersectViewPlane(
                     rayOrigin, ray, dragOrigin, dragPlaneNormal);
@@ -677,6 +803,7 @@ public final class BoxSelectTool implements EditorTool {
     }
 
     private void submitUpdatedBox(BlockBox targetBox) {
+        awaitingSecondCorner = false;
         pendingSubmittedBox = targetBox;
         submittedBaselineState = ClientSelectionState.current();
         pendingSubmittedAtNanos = System.nanoTime();
@@ -707,6 +834,7 @@ public final class BoxSelectTool implements EditorTool {
     private void cancelGizmoDrag() {
         draggingGizmo = false;
         draggingCenter = false;
+        draggingCorner = false;
         draggingRotateRing = false;
         dragAxis = null;
         dragCorner = null;

@@ -129,4 +129,29 @@ class SelectionGizmoMathTest {
         assertEquals(4, rotated.sizeZ());
         assertArrayEquals(new int[]{10, 70, -4}, SelectionGizmoMath.centerBlock(rotated));
     }
+
+    @Test
+    void resizeCornerFreeAdjustsAllThreeAxesAndNormalizesCrossings() {
+        BlockBox initial = new BlockBox(10, 20, 30, 15, 25, 35);
+
+        // Dragging MAX by (+3, -2, +4) keeps MIN (10,20,30) anchored
+        BlockBox maxMoved = SelectionGizmoMath.resizeCornerFree(
+                initial, SelectionGizmoMath.Corner.MAX, 3, -2, 4);
+        assertEquals(new BlockBox(10, 20, 30, 18, 23, 39), maxMoved);
+
+        // Dragging MIN by (-2, +1, -3) keeps MAX (15,25,35) anchored
+        BlockBox minMoved = SelectionGizmoMath.resizeCornerFree(
+                initial, SelectionGizmoMath.Corner.MIN, -2, 1, -3);
+        assertEquals(new BlockBox(8, 21, 27, 15, 25, 35), minMoved);
+
+        // Dragging mixed corner MAX_X_MIN_YZ past opposite faces normalizes cleanly
+        BlockBox mixedFlipped = SelectionGizmoMath.resizeCornerFree(
+                initial, SelectionGizmoMath.Corner.MAX_X_MIN_YZ, -8, 10, 8);
+        assertEquals(new BlockBox(7, 25, 35, 10, 30, 38), mixedFlipped);
+
+        // Dragging MIN_X_MAX_YZ keeps MAX_X_MIN_YZ (15,20,30) anchored
+        BlockBox mixedOpposite = SelectionGizmoMath.resizeCornerFree(
+                initial, SelectionGizmoMath.Corner.MIN_X_MAX_YZ, -1, 2, 1);
+        assertEquals(new BlockBox(9, 20, 30, 15, 27, 36), mixedOpposite);
+    }
 }

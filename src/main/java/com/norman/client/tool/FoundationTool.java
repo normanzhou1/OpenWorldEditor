@@ -227,6 +227,7 @@ public final class FoundationTool implements EditorTool {
                 client, mouseX, mouseY, datumY + 1.0, ViewportPicking.REACH_BLOCKS);
         if (cell != null) {
             EditorClientNetwork.sendSelectionCorner(cell);
+            EditorTools.BOX_SELECT.noteExternalCornerClick();
             return true;
         }
         return false;

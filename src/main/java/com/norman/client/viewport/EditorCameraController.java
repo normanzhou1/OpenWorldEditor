@@ -411,11 +411,13 @@ public final class EditorCameraController {
         double cx;
         double cy;
         double cz;
-        if (ClientBlueprintPreview.isPreviewActive()) {
+        if (ClientBlueprintPreview.isFineTuneStage()) {
             double[] previewCenter = ClientBlueprintPreview.gizmoCenter();
             cx = previewCenter[0];
             cy = previewCenter[1];
             cz = previewCenter[2];
+        } else if (ClientBlueprintPreview.isCoarseStage()) {
+            return false;
         } else {
             BlockBox box = EditorTools.BOX_SELECT.liveDisplayBox();
             if (box == null) {

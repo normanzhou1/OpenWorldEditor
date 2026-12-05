@@ -164,7 +164,7 @@ public class ViewportEditor extends Editor {
             menu.leaf(Component.literal("取色器 (Q)"), ClientBlockPalette::armEyedropper);
             menu.leaf(Component.literal("固定 / 解锁选区 (Enter)"),
                     EditorTools.BOX_SELECT::toggleSelectionLock);
-            menu.leaf(Component.literal("取消选区 (Del)"),
+            menu.leaf(Component.literal("取消选区 (Esc)"),
                     EditorTools.BOX_SELECT::clearSelection);
         });
         addMenu(Component.literal("视图"), menu -> {

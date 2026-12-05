@@ -37,6 +37,7 @@ public final class EditorKeybinds {
     private static boolean airToggleWasDown;
     private static boolean lockSelectionWasDown;
     private static boolean clearSelectionWasDown;
+    private static boolean escapeWasDown;
     private static boolean eyedropperWasDown;
     private static boolean fillWasDown;
     private static boolean undoWasDown;
@@ -89,7 +90,9 @@ public final class EditorKeybinds {
     }
 
     private static void pollToolHotkeys(Minecraft client) {
-        if (!EditorViewport.isActive() || EditorSession.isTextInputFocused()) {
+        if (!EditorViewport.isActive()
+                || EditorSession.isTextInputFocused()
+                || EditorSession.isModalDialogOpen()) {
             tool1WasDown = false;
             tool2WasDown = false;
             tool3WasDown = false;
@@ -116,14 +119,23 @@ public final class EditorKeybinds {
     }
 
     private static void pollToolActions(Minecraft client) {
-        if (!EditorViewport.isActive() || EditorSession.isTextInputFocused()) {
+        if (!EditorViewport.isActive()
+                || EditorSession.isTextInputFocused()
+                || EditorSession.isModalDialogOpen()) {
             airToggleWasDown = false;
             datumUpWasDown = false;
             datumDownWasDown = false;
             return;
         }
         var window = client.getWindow();
-        if (EditorTools.active() == EditorTools.BOX_SELECT) {
+        if (ClientBlueprintPreview.isCoarseStage()) {
+            boolean downX = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_X);
+            if (downX && !airToggleWasDown) {
+                ClientBlueprintPreview.toggleCoarseAirMode();
+            }
+            airToggleWasDown = downX;
+        } else if (EditorTools.active() == EditorTools.BOX_SELECT
+                && !EditorTools.BOX_SELECT.hasCompletedSelection()) {
             boolean downX = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_X);
             if (downX && !airToggleWasDown) {
                 EditorTools.BOX_SELECT.toggleAirTargetMode();
@@ -154,12 +166,36 @@ public final class EditorKeybinds {
     }
 
     private static void pollSelectionHotkeys(Minecraft client) {
-        if (!EditorViewport.isActive() || EditorSession.isTextInputFocused()) {
+        if (!EditorViewport.isActive()
+                || EditorSession.isTextInputFocused()
+                || EditorSession.isModalDialogOpen()) {
             lockSelectionWasDown = false;
             clearSelectionWasDown = false;
+            escapeWasDown = false;
             return;
         }
         var window = client.getWindow();
+        boolean downEsc = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_ESCAPE);
+        if (downEsc && !escapeWasDown) {
+            if (ClientBlockPalette.isEyedropperArmed()) {
+                ClientBlockPalette.disarmEyedropper();
+            } else if (EditorTools.active() == EditorTools.FOUNDATION
+                    && EditorTools.FOUNDATION.isPickingDatumY()) {
+                EditorTools.FOUNDATION.togglePickingDatumY();
+            } else if (ClientBlueprintPreview.isPreviewActive()) {
+                ClientBlueprintPreview.cancel();
+            } else {
+                boolean hasAnySelection = EditorTools.BOX_SELECT.liveDisplayBox() != null
+                        || EditorTools.BOX_SELECT.isAwaitingSecondCorner()
+                        || ClientSelectionState.current().present()
+                        || !ClientSelectionState.current().note().isEmpty();
+                if (hasAnySelection) {
+                    EditorTools.BOX_SELECT.clearSelection();
+                }
+            }
+        }
+        escapeWasDown = downEsc;
+
         boolean downEnter = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_ENTER)
                 || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_KP_ENTER);
         if (downEnter && !lockSelectionWasDown) {
@@ -178,6 +214,7 @@ public final class EditorKeybinds {
                 ClientBlueprintPreview.cancel();
             } else {
                 boolean hasAnySelection = EditorTools.BOX_SELECT.liveDisplayBox() != null
+                        || EditorTools.BOX_SELECT.isAwaitingSecondCorner()
                         || ClientSelectionState.current().present()
                         || !ClientSelectionState.current().note().isEmpty();
                 if (hasAnySelection) {
@@ -189,7 +226,9 @@ public final class EditorKeybinds {
     }
 
     private static void pollEditAndHistoryHotkeys(Minecraft client) {
-        if (!EditorViewport.isActive() || EditorSession.isTextInputFocused()) {
+        if (!EditorViewport.isActive()
+                || EditorSession.isTextInputFocused()
+                || EditorSession.isModalDialogOpen()) {
             eyedropperWasDown = false;
             fillWasDown = false;
             undoWasDown = false;
@@ -259,10 +298,11 @@ public final class EditorKeybinds {
         pasteWasDown = downPaste;
 
         boolean previewActive = ClientBlueprintPreview.isPreviewActive();
+        boolean fineTuneActive = ClientBlueprintPreview.isFineTuneStage();
         boolean selectionCenterActive = !previewActive
                 && EditorTools.active() == EditorTools.BOX_SELECT
                 && EditorTools.BOX_SELECT.activeHandle() == BoxSelectTool.ActiveHandle.CENTER
-                && EditorTools.BOX_SELECT.liveDisplayBox() != null
+                && EditorTools.BOX_SELECT.hasCompletedSelection()
                 && !EditorTools.BOX_SELECT.isSelectionLocked();
 
         if (!previewActive && !selectionCenterActive) {
@@ -302,7 +342,7 @@ public final class EditorKeybinds {
         }
         mirrorWasDown = downF;
 
-        if (!previewActive) {
+        if (!fineTuneActive) {
             nudgeNegXWasDown = false;
             nudgePosXWasDown = false;
             nudgeNegZWasDown = false;

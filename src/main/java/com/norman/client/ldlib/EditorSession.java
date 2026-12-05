@@ -3,6 +3,8 @@ package com.norman.client.ldlib;
 import com.lowdragmc.lowdraglib2.LDLib2;
 import com.lowdragmc.lowdraglib2.editor.ui.EditorWindow;
 import com.lowdragmc.lowdraglib2.gui.holder.ModularUIScreen;
+import com.lowdragmc.lowdraglib2.gui.ui.UIElement;
+import com.lowdragmc.lowdraglib2.gui.ui.elements.Dialog;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.TextArea;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.TextField;
 import com.norman.client.EditorClientNetwork;
@@ -279,6 +281,27 @@ public final class EditorSession {
         var ui = screen.getModularUI();
         var focused = ui == null ? null : ui.getFocusedElement();
         return focused instanceof TextField || focused instanceof TextArea;
+    }
+
+    /**
+     * Whether a modal LDLib2 {@link Dialog} (e.g. block picker or blueprint save/load) is
+     * currently displayed on top of the editor workspace.
+     */
+    public static boolean isModalDialogOpen() {
+        Minecraft client = Minecraft.getInstance();
+        if (!(client.gui.screen() instanceof ModularUIScreen screen)) {
+            return false;
+        }
+        var ui = screen.getModularUI();
+        if (ui == null || ui.ui == null || ui.ui.rootElement == null) {
+            return false;
+        }
+        for (UIElement child : ui.ui.rootElement.getChildren()) {
+            if (child instanceof Dialog && child.isDisplayed()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

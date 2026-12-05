@@ -89,10 +89,17 @@ public class StatusBarView extends View {
             text = Component.literal("取色器激活：左键点击视口内方块进行采样");
         } else if (ClientHistoryManager.isServerBusy()) {
             text = Component.literal("正在执行世界编辑事务...");
-        } else if (ClientBlueprintPreview.isPreviewActive()) {
-            String modeName = ClientBlueprintPreview.isMoveMode() ? "[移动预览]" : "[放置预览]";
+        } else if (ClientBlueprintPreview.isCoarseStage()) {
+            String modeName = ClientBlueprintPreview.isMoveMode() ? "[移动·粗调]" : "[放置·粗调]";
+            String snap = ClientBlueprintPreview.isCoarseAirMode()
+                    ? String.format("浮空 %d 格(X恢复吸附)", Math.round(ClientBlueprintPreview.coarseAirDistance()))
+                    : "贴合地面/基准(Ctrl+滚轮浮空)";
             text = Component.literal(modeName
-                    + " · 拖动中心白块粗移 · 箭头轴移 · 绿环/R旋转 · F/Shift+F镜像 · Enter确认 · Del取消");
+                    + " · 移动鼠标定位 · " + snap + " · R/F旋转镜像 · 左键确定位置 · Esc取消");
+        } else if (ClientBlueprintPreview.isFineTuneStage()) {
+            String modeName = ClientBlueprintPreview.isMoveMode() ? "[移动·微调]" : "[放置·微调]";
+            text = Component.literal(modeName
+                    + " · 拖动中心/三色轴/绿环微调 · Ctrl+Z回粗调 · Enter确认 · Esc取消");
         } else {
             if (EditorTools.active() == EditorTools.BOX_SELECT && EditorTools.BOX_SELECT.isAirTargetMode()) {
                 long dist = Math.round(EditorTools.BOX_SELECT.airTargetDistance());
@@ -103,7 +110,7 @@ public class StatusBarView extends View {
                         "    ·    " + prefix + "基准平面 Y=" + EditorTools.FOUNDATION.datumY()));
             }
             if (EditorTools.BOX_SELECT.isSelectionLocked()) {
-                text = text.copy().append(Component.literal("    ·    选区已固定 (Enter解锁 / Del取消)"));
+                text = text.copy().append(Component.literal("    ·    选区已固定 (Enter解锁 / Esc取消)"));
             }
         }
         left.setText(text.copy().append(Component.literal("    ·    " + EditorViewport.frameMode().label())));

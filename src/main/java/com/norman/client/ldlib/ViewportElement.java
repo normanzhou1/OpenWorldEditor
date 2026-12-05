@@ -136,6 +136,10 @@ public class ViewportElement extends UIElement {
             EditorCameraController.look(event.x, event.y);
         } else if (EditorCameraController.isOrbiting()) {
             EditorCameraController.orbit(event.x, event.y);
+        } else if (EditorCameraController.isPanning()) {
+            EditorCameraController.pan(client, event.x, event.y);
+        } else if (ClientBlueprintPreview.isPreviewActive()) {
+            ClientBlueprintPreview.onMouseMove(client, event.x, event.y);
         } else if (EditorTools.active().onMouseMove(client, event.x, event.y)) {
             // Consumed by the active tool (e.g. left-drag panning).
         } else {
@@ -167,6 +171,10 @@ public class ViewportElement extends UIElement {
 
     private void onMouseWheel(UIEvent event) {
         Minecraft client = Minecraft.getInstance();
+        if (ClientBlueprintPreview.onMouseWheel(client, event.x, event.y, event.deltaY)) {
+            event.stopPropagation();
+            return;
+        }
         if (!EditorTools.active().onMouseWheel(client, event.x, event.y, event.deltaY)) {
             EditorCameraController.dolly(event.deltaY * 1.5);
         }

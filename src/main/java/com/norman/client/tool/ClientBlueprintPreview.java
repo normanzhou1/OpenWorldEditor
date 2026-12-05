@@ -1,5 +1,6 @@
 package com.norman.client.tool;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.norman.client.EditorClientNetwork;
 import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.viewport.BlueprintPreviewMesh;
@@ -29,6 +30,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.state.BlockState;
+import org.lwjgl.glfw.GLFW;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -51,6 +53,16 @@ public final class ClientBlueprintPreview {
         ROTATE_CW
     }
 
+    public enum PlacementStage {
+        INACTIVE,
+        COARSE,
+        FINE_TUNE
+    }
+
+    private static final double COARSE_AIR_MIN_DISTANCE = 2.0;
+    private static final double COARSE_AIR_MAX_DISTANCE = ViewportPicking.REACH_BLOCKS;
+    private static final double COARSE_AIR_DEFAULT_DISTANCE = 14.0;
+
     private static int syncTransferId = -1;
     private static int syncChunkCount;
     private static byte[][] syncChunks;
@@ -63,7 +75,12 @@ public final class ClientBlueprintPreview {
     private static String clipboardName = "";
     private static boolean hasClipboard;
 
-    private static boolean previewActive;
+    private static PlacementStage stage = PlacementStage.INACTIVE;
+    private static boolean coarseAirMode;
+    private static double coarseAirDistance = COARSE_AIR_DEFAULT_DISTANCE;
+    private static double lastCoarseHitDistance = COARSE_AIR_DEFAULT_DISTANCE;
+    private static ClipboardCapturePayload.Mode pendingCaptureMode;
+
     private static boolean moveMode;
     private static boolean pasteAir;
     private static boolean keepExisting;
@@ -111,8 +128,56 @@ public final class ClientBlueprintPreview {
         return hasClipboard && baseVolume != null;
     }
 
+    public static PlacementStage stage() {
+        return hasClipboard() ? stage : PlacementStage.INACTIVE;
+    }
+
     public static boolean isPreviewActive() {
-        return previewActive && hasClipboard();
+        return stage != PlacementStage.INACTIVE && hasClipboard();
+    }
+
+    public static boolean isCoarseStage() {
+        return stage == PlacementStage.COARSE && hasClipboard();
+    }
+
+    public static boolean isFineTuneStage() {
+        return stage == PlacementStage.FINE_TUNE && hasClipboard();
+    }
+
+    public static boolean isCoarseAirMode() {
+        return coarseAirMode;
+    }
+
+    public static double coarseAirDistance() {
+        return coarseAirDistance;
+    }
+
+    public static void toggleCoarseAirMode() {
+        coarseAirMode = !coarseAirMode;
+        uiVersion++;
+    }
+
+    public static boolean canRevertToCoarse() {
+        return isFineTuneStage();
+    }
+
+    /** Reverts from fine-tune placement back to cursor-following coarse mode (without touching history). */
+    public static void revertToCoarse(Minecraft client) {
+        if (!isFineTuneStage()) {
+            return;
+        }
+        stage = PlacementStage.COARSE;
+        clearGizmoInteraction();
+        if (client != null && client.getWindow() != null) {
+            var window = client.getWindow();
+            double mx = client.mouseHandler.getScaledXPos(window);
+            double my = client.mouseHandler.getScaledYPos(window);
+            updateCoarseFromCursor(client, mx, my);
+        }
+        uiVersion++;
+        if (client != null && client.player != null) {
+            client.player.sendOverlayMessage(Component.literal("已撤回至粗调模式：移动鼠标定位，左键确定微调位置"));
+        }
     }
 
     public static String clipboardName() {
@@ -291,6 +356,7 @@ public final class ClientBlueprintPreview {
             return;
         }
         pendingPostCaptureAction = action == null ? PostCaptureAction.NONE : action;
+        pendingCaptureMode = ClipboardCapturePayload.Mode.MOVE;
         EditorClientNetwork.sendClipboardCapture(ClipboardCapturePayload.Mode.MOVE, smartCopy);
     }
 
@@ -325,6 +391,7 @@ public final class ClientBlueprintPreview {
         if (mode == ClipboardCapturePayload.Mode.CUT) {
             ClientHistoryManager.markServerRequestStarted();
         }
+        pendingCaptureMode = mode;
         EditorClientNetwork.sendClipboardCapture(mode, smartCopy);
     }
 
@@ -365,22 +432,41 @@ public final class ClientBlueprintPreview {
                 saveNamedBlueprintToDisk(client, bp, exportName, exportFormat, "已导出选区蓝图: ");
                 return;
             }
+            ClipboardCapturePayload.Mode capturedMode = pendingCaptureMode;
+            pendingCaptureMode = null;
             PalettedVolume<BlockState, CompoundTag> live = BlockStateTransformHelper.fromBlueprint(bp);
             installClipboard(bp, live, payload.name(),
                     payload.originX(), payload.originY(), payload.originZ(), payload.moveMode());
             if (payload.moveMode()) {
-                previewActive = true;
-                switch (pendingPostCaptureAction) {
-                    case MIRROR_X -> mirrorX();
-                    case MIRROR_Z -> mirrorZ();
-                    case ROTATE_CW -> rotateCw90();
-                    case NONE -> {
+                if (pendingPostCaptureAction != PostCaptureAction.NONE) {
+                    stage = PlacementStage.FINE_TUNE;
+                    switch (pendingPostCaptureAction) {
+                        case MIRROR_X -> mirrorX();
+                        case MIRROR_Z -> mirrorZ();
+                        case ROTATE_CW -> rotateCw90();
+                        case NONE -> {
+                        }
                     }
+                } else {
+                    enterCoarseStage(client, true);
                 }
+            } else if (capturedMode == ClipboardCapturePayload.Mode.COPY) {
+                enterCoarseStage(client, false);
+            } else {
+                stage = PlacementStage.INACTIVE;
             }
             pendingPostCaptureAction = PostCaptureAction.NONE;
             if (client.player != null) {
-                String verb = payload.moveMode() ? "移动预览已就绪" : "已复制到剪贴板";
+                String verb;
+                if (payload.moveMode()) {
+                    verb = isCoarseStage()
+                            ? "已进入移动粗调模式（移动鼠标定位，左键定位置，Enter放置）"
+                            : "移动微调已就绪";
+                } else if (isCoarseStage()) {
+                    verb = "已复制并进入粗调模式（移动鼠标定位，左键定位置，Enter放置）";
+                } else {
+                    verb = "已剪切到剪贴板（按 Ctrl+V 粘贴）";
+                }
                 client.player.sendOverlayMessage(Component.literal(
                         verb + "：" + live.sizeX() + "×" + live.sizeY() + "×" + live.sizeZ()
                                 + "（" + clipboardBom.totalNonAirBlocks() + " 格实体方块）"));
@@ -388,6 +474,7 @@ public final class ClientBlueprintPreview {
         } catch (IOException e) {
             pendingExportName = null;
             pendingPostCaptureAction = PostCaptureAction.NONE;
+            pendingCaptureMode = null;
             if (client.player != null) {
                 client.player.sendOverlayMessage(Component.literal("剪贴板蓝图解码失败: " + e.getMessage()));
             }
@@ -417,7 +504,7 @@ public final class ClientBlueprintPreview {
         uiVersion++;
     }
 
-    /** Opens paste preview (anchoring near active selection or in front of the viewport camera). */
+    /** Opens paste preview in cursor-following coarse mode. */
     public static void enterPastePreview(Minecraft client) {
         if (!hasClipboard()) {
             if (client != null && client.player != null) {
@@ -425,13 +512,25 @@ public final class ClientBlueprintPreview {
             }
             return;
         }
-        if (!previewActive) {
-            moveMode = false;
+        if (stage == PlacementStage.INACTIVE) {
             anchorNearViewport(client);
-            previewActive = true;
-            clearGizmoInteraction();
-            uiVersion++;
+            enterCoarseStage(client, false);
         }
+    }
+
+    private static void enterCoarseStage(Minecraft client, boolean moving) {
+        moveMode = moving;
+        stage = PlacementStage.COARSE;
+        coarseAirMode = false;
+        coarseAirDistance = COARSE_AIR_DEFAULT_DISTANCE;
+        clearGizmoInteraction();
+        if (client != null && client.getWindow() != null) {
+            var window = client.getWindow();
+            double mx = client.mouseHandler.getScaledXPos(window);
+            double my = client.mouseHandler.getScaledYPos(window);
+            updateCoarseFromCursor(client, mx, my);
+        }
+        uiVersion++;
     }
 
     /** Saves the current clipboard or active transformed preview to {@code .indbp}. */
@@ -515,7 +614,7 @@ public final class ClientBlueprintPreview {
             PalettedVolume<BlockState, CompoundTag> live = BlockStateTransformHelper.fromBlueprint(bp);
             installClipboard(bp, live, bp.metadata().name(), 0, 64, 0, false);
             anchorNearViewport(client);
-            previewActive = true;
+            enterCoarseStage(client, false);
             EditorClientNetwork.uploadBlueprint(bp.metadata().name(), canonicalBytes);
             if (client.player != null) {
                 String warn = missingBlocks > 0 ? "（已跳过 " + missingBlocks + " 个未安装模组方块）" : "";
@@ -642,6 +741,12 @@ public final class ClientBlueprintPreview {
         if (!isPreviewActive() || client == null) {
             return;
         }
+        if (isCoarseStage()) {
+            if (client.player != null) {
+                client.player.sendOverlayMessage(Component.literal("请先左键确定粗调位置，微调后再按 Enter 正式放置"));
+            }
+            return;
+        }
         if (ClientHistoryManager.isServerBusy()) {
             showBusyMessage(client);
             return;
@@ -660,19 +765,21 @@ public final class ClientBlueprintPreview {
                 doMove,
                 selectAfter);
         if (!keepPreviewOpen) {
-            previewActive = false;
+            stage = PlacementStage.INACTIVE;
             moveMode = false;
+            coarseAirMode = false;
             clearGizmoInteraction();
         }
         uiVersion++;
     }
 
     public static void cancel() {
-        if (!previewActive) {
+        if (stage == PlacementStage.INACTIVE) {
             return;
         }
-        previewActive = false;
+        stage = PlacementStage.INACTIVE;
         moveMode = false;
+        coarseAirMode = false;
         clearGizmoInteraction();
         uiVersion++;
     }
@@ -699,9 +806,113 @@ public final class ClientBlueprintPreview {
         transformedCacheTx = null;
     }
 
-    /** Per-frame update of 3D arrow / green rotation ring hover and dragging. */
+    /** Handles {@code Ctrl + Scroll} in coarse placement mode to detach into mid-air depth control. */
+    public static boolean onMouseWheel(Minecraft client, double mouseX, double mouseY, double deltaY) {
+        if (!isCoarseStage() || client == null || client.getWindow() == null || deltaY == 0.0) {
+            return false;
+        }
+        var window = client.getWindow();
+        boolean ctrlDown = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_CONTROL)
+                || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_CONTROL);
+        if (!ctrlDown) {
+            return false;
+        }
+        if (!coarseAirMode) {
+            ViewportPicking.SurfacePick snap = pickCoarseSurface(client, mouseX, mouseY);
+            double seedDist = snap != null ? snap.distance() : lastCoarseHitDistance;
+            coarseAirDistance = clampCoarseAirDistance(Math.round(seedDist));
+            coarseAirMode = true;
+        }
+        boolean shiftDown = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_SHIFT)
+                || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_SHIFT);
+        double step = shiftDown ? 4.0 : 1.0;
+        coarseAirDistance = clampCoarseAirDistance(coarseAirDistance + Math.signum(deltaY) * step);
+        updateCoarseFromCursor(client, mouseX, mouseY);
+        uiVersion++;
+        return true;
+    }
+
+    /** Handles pointer movement during coarse placement so the ghost follows the cursor smoothly. */
+    public static void onMouseMove(Minecraft client, double mouseX, double mouseY) {
+        if (isCoarseStage()) {
+            updateCoarseFromCursor(client, mouseX, mouseY);
+        }
+    }
+
+    private static ViewportPicking.SurfacePick pickCoarseSurface(
+            Minecraft client, double mouseX, double mouseY) {
+        ViewportPicking.SurfacePick solid =
+                ViewportPicking.pickSolidSurface(client, mouseX, mouseY, ViewportPicking.REACH_BLOCKS);
+        ViewportPicking.SurfacePick datum = null;
+        if (EditorTools.FOUNDATION.isDatumInitialized() && EditorTools.FOUNDATION.isGridVisible()) {
+            int datumY = EditorTools.FOUNDATION.datumY();
+            datum = ViewportPicking.pickHorizontalPlaneSurface(
+                    client, mouseX, mouseY, datumY + 1.0, datumY + 1, ViewportPicking.REACH_BLOCKS);
+        }
+        if (solid == null) {
+            return datum;
+        }
+        if (datum == null) {
+            return solid;
+        }
+        return datum.distance() < solid.distance() ? datum : solid;
+    }
+
+    private static void updateCoarseFromCursor(Minecraft client, double mouseX, double mouseY) {
+        if (!isCoarseStage() || client == null || client.level == null) {
+            return;
+        }
+        if (EditorCameraController.isLooking()
+                || EditorCameraController.isOrbiting()
+                || EditorCameraController.isPanning()) {
+            return;
+        }
+        if (!EditorViewport.isActive()
+                || !EditorViewport.presentation(client.getWindow(), EditorViewport.viewportRect())
+                        .rect()
+                        .contains(mouseX, mouseY)) {
+            return;
+        }
+        int nextX = originX;
+        int nextY = originY;
+        int nextZ = originZ;
+        if (coarseAirMode) {
+            BlockPos air = ViewportPicking.pickAirBlock(client, mouseX, mouseY, coarseAirDistance);
+            if (air == null) {
+                return;
+            }
+            nextX = air.getX() - Math.floorDiv(currentSizeX(), 2);
+            nextY = air.getY();
+            nextZ = air.getZ() - Math.floorDiv(currentSizeZ(), 2);
+        } else {
+            ViewportPicking.SurfacePick best = pickCoarseSurface(client, mouseX, mouseY);
+            if (best == null) {
+                return;
+            }
+            lastCoarseHitDistance = best.distance();
+            nextX = best.pos().getX() - Math.floorDiv(currentSizeX(), 2);
+            nextY = best.surfaceY();
+            nextZ = best.pos().getZ() - Math.floorDiv(currentSizeZ(), 2);
+        }
+        if (nextX != originX || nextY != originY || nextZ != originZ) {
+            originX = nextX;
+            originY = nextY;
+            originZ = nextZ;
+            uiVersion++;
+        }
+    }
+
+    private static double clampCoarseAirDistance(double distance) {
+        return Math.max(COARSE_AIR_MIN_DISTANCE, Math.min(COARSE_AIR_MAX_DISTANCE, distance));
+    }
+
+    /** Per-frame update of coarse cursor tracking or 3D fine-tune gizmo hover and dragging. */
     public static void onFrameUpdate(Minecraft client, double mouseX, double mouseY, boolean leftButtonDown) {
-        if (!isPreviewActive() || client == null) {
+        if (isCoarseStage()) {
+            updateCoarseFromCursor(client, mouseX, mouseY);
+            return;
+        }
+        if (!isFineTuneStage() || client == null) {
             clearGizmoInteraction();
             return;
         }
@@ -777,9 +988,19 @@ public final class ClientBlueprintPreview {
                 && TransformGizmoMath.pickHorizontalRing(rayOrigin, rayDir, center, ringRadius);
     }
 
-    /** Handles left-press on the center cube, 3D gizmo arrows, or green rotation ring. */
+    /** Handles left-press: commits coarse placement into fine-tune, or drags fine-tune gizmos. */
     public static boolean onLeftDown(Minecraft client, double mouseX, double mouseY) {
         if (!isPreviewActive() || client == null) {
+            return false;
+        }
+        if (isCoarseStage()) {
+            updateCoarseFromCursor(client, mouseX, mouseY);
+            stage = PlacementStage.FINE_TUNE;
+            clearGizmoInteraction();
+            uiVersion++;
+            return true;
+        }
+        if (!isFineTuneStage()) {
             return false;
         }
         EditorCamera camera = EditorViewport.camera();
@@ -876,7 +1097,11 @@ public final class ClientBlueprintPreview {
         clipboardBom = new BomCalculator.Bom(List.of(), 0);
         clipboardName = "";
         hasClipboard = false;
-        previewActive = false;
+        stage = PlacementStage.INACTIVE;
+        coarseAirMode = false;
+        coarseAirDistance = COARSE_AIR_DEFAULT_DISTANCE;
+        lastCoarseHitDistance = COARSE_AIR_DEFAULT_DISTANCE;
+        pendingCaptureMode = null;
         moveMode = false;
         transform = HorizontalTransform.IDENTITY;
         pendingPostCaptureAction = PostCaptureAction.NONE;

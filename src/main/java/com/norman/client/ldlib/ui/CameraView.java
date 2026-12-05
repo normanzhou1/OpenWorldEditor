@@ -199,7 +199,7 @@ public class CameraView extends View {
         var copySelectRow = twoButtonRow(
                 smallButton("粘贴副本", () -> ClientBlueprintPreview.confirm(Minecraft.getInstance(), true, false)),
                 smallButton("放置并选中", () -> ClientBlueprintPreview.confirm(Minecraft.getInstance(), false, true)));
-        var cancelBtn = smallButton("取消预览 (Del)", ClientBlueprintPreview::cancel);
+        var cancelBtn = smallButton("取消预览 (Esc)", ClientBlueprintPreview::cancel);
         cancelBtn.layout(layout -> layout.widthPercent(100).height(13));
 
         content.addChildren(
@@ -257,8 +257,16 @@ public class CameraView extends View {
             placementSection.setDisplay(preview);
         }
         if (preview) {
-            String modeTag = ClientBlueprintPreview.isMoveMode() ? "[移动]" : "[放置]";
-            placementInfoLabel.setText(Component.literal(String.format("%s (%d,%d,%d) %d×%d×%d · %s",
+            boolean coarse = ClientBlueprintPreview.isCoarseStage();
+            String modeTag = ClientBlueprintPreview.isMoveMode()
+                    ? (coarse ? "[移动·粗调]" : "[移动·微调]")
+                    : (coarse ? "[放置·粗调]" : "[放置·微调]");
+            String coarseHint = coarse
+                    ? (ClientBlueprintPreview.isCoarseAirMode()
+                            ? String.format(" · 浮空 %d 格", Math.round(ClientBlueprintPreview.coarseAirDistance()))
+                            : " · 贴合地面/基准")
+                    : "";
+            placementInfoLabel.setText(Component.literal(String.format("%s (%d,%d,%d) %d×%d×%d · %s%s",
                     modeTag,
                     ClientBlueprintPreview.originX(),
                     ClientBlueprintPreview.originY(),
@@ -266,15 +274,20 @@ public class CameraView extends View {
                     ClientBlueprintPreview.currentSizeX(),
                     ClientBlueprintPreview.currentSizeY(),
                     ClientBlueprintPreview.currentSizeZ(),
-                    ClientBlueprintPreview.transform().describe())));
+                    ClientBlueprintPreview.transform().describe(),
+                    coarseHint)));
             keepExistingButton.setText(Component.literal(
                     ClientBlueprintPreview.isKeepExisting() ? "保留已有:开" : "保留已有:关"));
             pasteAirButton.setText(Component.literal(
                     ClientBlueprintPreview.isPasteAir() ? "粘贴空气:开" : "粘贴空气:关"));
             smartCopyButton.setText(Component.literal(smartCopyText));
-            confirmPasteButton.setText(Component.literal(
-                    ClientBlueprintPreview.isMoveMode() ? "确认移动 (Enter)" : "确认放置 (Enter)"));
+            confirmPasteButton.setActive(!coarse);
+            confirmPasteButton.setText(Component.literal(coarse
+                    ? "左键点击确定粗调位置"
+                    : (ClientBlueprintPreview.isMoveMode() ? "确认移动 (Enter)" : "确认放置 (Enter)")));
         }
+        undoButton.setActive(ClientHistoryManager.canUndo());
+        redoButton.setActive(ClientHistoryManager.canRedo());
 
         if (ClientBlueprintPreview.hasClipboard()) {
             BomCalculator.Bom bom = ClientBlueprintPreview.clipboardBom();
@@ -370,7 +383,7 @@ public class CameraView extends View {
             EditorTools.BOX_SELECT.toggleSelectionLock();
             syncSelection(true);
         });
-        configureActionButton(clearSelectionButton, "取消 (Del)", 49, () -> {
+        configureActionButton(clearSelectionButton, "取消 (Esc)", 49, () -> {
             EditorTools.BOX_SELECT.clearSelection();
             syncSelection(true);
         });
@@ -510,7 +523,7 @@ public class CameraView extends View {
             BlockBox box = new BlockBox(
                     current.minX(), current.minY(), current.minZ(),
                     current.maxX(), current.maxY(), current.maxZ());
-            showBoxReadout(box, current.volume() == 1L, locked);
+            showBoxReadout(box, EditorTools.BOX_SELECT.isAwaitingSecondCorner(), locked);
             return;
         }
         selectionActions.setDisplay(false);
@@ -544,7 +557,7 @@ public class CameraView extends View {
         if (locked) {
             selectionHint.setDisplay(true);
             selectionHint.textStyle(style -> style.textColor(LOCKED_COLOR));
-            selectionHint.setText(Component.literal("已固定（Enter 解锁 / Del 取消）"));
+            selectionHint.setText(Component.literal("已固定（Enter 解锁 / Esc 取消）"));
         } else if (singleCornerPending) {
             selectionHint.setDisplay(true);
             selectionHint.textStyle(style -> style.textColor(AxiomTheme.TEXT_MUTED));

@@ -28,7 +28,7 @@
   "tool.openworldeditor.box_select.name": "盒选工具 (2)",
   "tool.openworldeditor.foundation.name": "基准地基工具 (3)",
   "status.openworldeditor.tool.camera_move": "左键 - 拖动画布    ·    中键 - 视角    ·    右键 - 旋转    ·    滚轮 - 缩放    ·    WASD/空格/Shift - 移动",
-  "status.openworldeditor.tool.box_select": "左键 - 选角/调箭头  ·  Ctrl+C/X/V/M - 复制/剪切/粘贴/移动  ·  Ctrl+F - 填充  ·  Ctrl+Z/Y - 撤销/重做",
+  "status.openworldeditor.tool.box_select": "左键 - 选角/拖角/平移  ·  Esc - 取消选区  ·  Ctrl+C/X/V/M - 复制/剪切/粘贴/移动  ·  Ctrl+F - 填充",
   "status.openworldeditor.tool.foundation": "左键绿网 - 框选角点  ·  Ctrl+滚轮 - 调基准Y  ·  Ctrl+Z/Y - 撤销/重做",
   "message.openworldeditor.enter_refused": "无法打开编辑器：需要管理员权限或服务端会话数已达上限",
   "message.openworldeditor.eyedropper_picked": "已采样方块：%s",

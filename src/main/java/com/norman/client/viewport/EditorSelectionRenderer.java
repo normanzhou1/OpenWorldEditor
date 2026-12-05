@@ -14,6 +14,7 @@ import com.norman.openworldeditor.network.protocol.ClientSelectionState;
 import com.norman.openworldeditor.network.protocol.SelectionStatePayload;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.gizmos.GizmoPrimitives;
 import net.minecraft.gizmos.GizmoStyle;
 import net.minecraft.gizmos.Gizmos;
 import net.minecraft.util.Util;
@@ -89,11 +90,12 @@ public final class EditorSelectionRenderer {
             }
             if (!previewActive && box != null) {
                 emitSelectionBox(box, locked);
-                if (boxTool != null && !locked) {
+                if (boxTool != null && !locked && boxTool.hasCompletedSelection()) {
                     emitSelectionGizmos(box, boxTool);
                 }
             }
-            if (!previewActive && boxTool != null && !locked && !boxTool.isDraggingGizmo()) {
+            if (!previewActive && boxTool != null && !locked
+                    && !boxTool.isDraggingGizmo() && !boxTool.hasCompletedSelection()) {
                 BlockPos hovered = boxTool.hoveredBlock();
                 if (hovered != null) {
                     emitHoverTarget(hovered, boxTool.isAirTargetMode());
@@ -157,19 +159,21 @@ public final class EditorSelectionRenderer {
             boolean isActiveCorner = !centerMode && corner == boxTool.activeCorner();
             if (isActiveCorner) {
                 double cubeHalf = Math.max(0.12, Math.min(0.45, arrowLen * 0.07));
+                boolean activeCornerHot = (boxTool.isDraggingCorner() && boxTool.dragCorner() == corner)
+                        || boxTool.hoveredHandleCorner() == corner;
+                int activeFill = activeCornerHot ? 0xEEFFE066 : 0xEEFFFFFF;
+                int activeStroke = activeCornerHot ? 0xFFFFE066 : 0xFFFFFFFF;
                 AABB activeCube = new AABB(
                         p[0] - cubeHalf, p[1] - cubeHalf, p[2] - cubeHalf,
                         p[0] + cubeHalf, p[1] + cubeHalf, p[2] + cubeHalf);
-                Gizmos.cuboid(activeCube, GizmoStyle.strokeAndFill(0xFFFFFFFF, 1.5f, 0xEEFFFFFF)).setAlwaysOnTop();
+                Gizmos.cuboid(activeCube, GizmoStyle.strokeAndFill(activeStroke, 1.5f, activeFill)).setAlwaysOnTop();
 
                 Vec3 start = new Vec3(p[0], p[1], p[2]);
                 for (SelectionGizmoMath.Axis axis : SelectionGizmoMath.Axis.values()) {
                     double[] dir = SelectionGizmoMath.axisDirection(corner, axis);
-                    Vec3 end = start.add(dir[0] * arrowLen, dir[1] * arrowLen, dir[2] * arrowLen);
                     boolean hot = axis == highlighted;
                     int color = axisColor(axis, hot);
-                    float width = hot ? 5.0f : 3.5f;
-                    Gizmos.arrow(start, end, color, width).setAlwaysOnTop();
+                    emitThickArrow(start, dir[0], dir[1], dir[2], arrowLen, color, hot);
                 }
             } else {
                 double half = Math.max(0.10, Math.min(0.38, arrowLen * 0.06));
@@ -201,23 +205,12 @@ public final class EditorSelectionRenderer {
             Vec3 c = new Vec3(center[0], center[1], center[2]);
             boolean ringHot = boxTool.isDraggingRotateRing() || boxTool.isHoveredRotateRing();
             int greenRingColor = ringHot ? 0xFF98FFA6 : 0xEE39E65B;
-            float greenRingWidth = ringHot ? 4.2f : 2.6f;
-            final int segments = 36;
-            for (int i = 0; i < segments; i++) {
-                double a0 = (Math.PI * 2.0 * i) / segments;
-                double a1 = (Math.PI * 2.0 * (i + 1)) / segments;
-                Gizmos.line(
-                        c.add(Math.cos(a0) * ringRadius, 0.0, Math.sin(a0) * ringRadius),
-                        c.add(Math.cos(a1) * ringRadius, 0.0, Math.sin(a1) * ringRadius),
-                        greenRingColor, greenRingWidth).setAlwaysOnTop();
-            }
+            emitThickRing(c, ringRadius, greenRingColor, ringHot);
             for (SelectionGizmoMath.Axis axis : SelectionGizmoMath.Axis.values()) {
                 double[] dir = TransformGizmoMath.axisUnit(axis);
-                Vec3 end = c.add(dir[0] * centerArrowLen, dir[1] * centerArrowLen, dir[2] * centerArrowLen);
                 boolean hot = axis == highlighted;
                 int color = axisColor(axis, hot);
-                float width = hot ? 5.2f : 3.5f;
-                Gizmos.arrow(c, end, color, width).setAlwaysOnTop();
+                emitThickArrow(c, dir[0], dir[1], dir[2], centerArrowLen, color, hot);
             }
         }
     }
@@ -255,7 +248,13 @@ public final class EditorSelectionRenderer {
         int sz = ClientBlueprintPreview.currentSizeZ();
 
         AABB previewBox = new AABB(ox, oy, oz, ox + sx, oy + sy, oz + sz).inflate(0.01);
-        Gizmos.cuboid(previewBox, GizmoStyle.stroke(0xEEFFFFFF, 2.2f));
+        int boxStroke = ClientBlueprintPreview.isCoarseStage() && ClientBlueprintPreview.isCoarseAirMode()
+                ? 0xEE7CC8FF
+                : 0xEEFFFFFF;
+        Gizmos.cuboid(previewBox, GizmoStyle.stroke(boxStroke, 2.2f));
+        if (!ClientBlueprintPreview.isFineTuneStage()) {
+            return;
+        }
 
         double[] center = ClientBlueprintPreview.gizmoCenter();
         double dist = distance(EditorViewport.camera(), center);
@@ -274,7 +273,7 @@ public final class EditorSelectionRenderer {
         boolean ringHot = ClientBlueprintPreview.isDraggingRotateRing()
                 || ClientBlueprintPreview.isHoveredRotateRing();
         int greenRingColor = ringHot ? 0xFF98FFA6 : 0xEE39E65B;
-        float greenRingWidth = ringHot ? 4.2f : 2.8f;
+        emitThickRing(c, ringRadius, greenRingColor, ringHot);
 
         final int segments = 36;
         for (int i = 0; i < segments; i++) {
@@ -285,14 +284,12 @@ public final class EditorSelectionRenderer {
             double c1 = Math.cos(a1) * ringRadius;
             double s1 = Math.sin(a1) * ringRadius;
 
-            // Green XZ horizontal ring (interactive 90° Y-axis rotation)
-            Gizmos.line(c.add(c0, 0.0, s0), c.add(c1, 0.0, s1), greenRingColor, greenRingWidth).setAlwaysOnTop();
             // Subtle Red YZ & Blue XY reference rings like Axiom Figure 1 & 2
             Gizmos.line(c.add(0.0, c0, s0), c.add(0.0, c1, s1), 0x88E53935, 1.6f);
             Gizmos.line(c.add(c0, s0, 0.0), c.add(c1, s1, 0.0), 0x883B82F6, 1.6f);
         }
 
-        // Center handle cube + Red X / Green Y / Blue Z translation arrows
+        // Center handle cube + Red X / Green Y / Blue Z thick 3D translation arrows
         boolean centerHot = ClientBlueprintPreview.isDraggingCenter() || ClientBlueprintPreview.isHoveredCenter();
         int centerFill = centerHot ? 0xEEFFE066 : 0xEEFFFFFF;
         int centerStroke = centerHot ? 0xFFFFE066 : 0xFFFFFFFF;
@@ -306,12 +303,120 @@ public final class EditorSelectionRenderer {
                 : ClientBlueprintPreview.hoveredAxis();
         for (SelectionGizmoMath.Axis axis : SelectionGizmoMath.Axis.values()) {
             double[] dir = TransformGizmoMath.axisUnit(axis);
-            Vec3 end = c.add(dir[0] * arrowLen, dir[1] * arrowLen, dir[2] * arrowLen);
             boolean hot = axis == hotAxis;
             int color = axisColor(axis, hot);
-            float width = hot ? 5.2f : 3.5f;
-            Gizmos.arrow(c, end, color, width).setAlwaysOnTop();
+            emitThickArrow(c, dir[0], dir[1], dir[2], arrowLen, color, hot);
         }
+    }
+
+    /**
+     * Emits a solid 3D octagonal shaft + conical arrowhead via Blaze3D {@link GizmoPrimitives}
+     * so 3-axis move/resize handles remain thick and crisp at any camera distance.
+     */
+    private static void emitThickArrow(
+            Vec3 start, double dx, double dy, double dz, double length, int color, boolean hot) {
+        double shaftEndLen = length * 0.76;
+        double coneBaseLen = length * 0.72;
+        double shaftRadius = Math.max(0.055, Math.min(0.45, length * (hot ? 0.048 : 0.036)));
+        double coneRadius = Math.max(0.14, Math.min(1.15, length * (hot ? 0.13 : 0.105)));
+
+        // Orthonormal basis (u, v) perpendicular to unit axis d = (dx, dy, dz).
+        double ax = Math.abs(dy) < 0.9 ? 0.0 : 1.0;
+        double ay = Math.abs(dy) < 0.9 ? 1.0 : 0.0;
+        double ux = ay * dz - 0.0 * dy;
+        double uy = 0.0 * dx - ax * dz;
+        double uz = ax * dy - ay * dx;
+        double uLen = Math.sqrt(ux * ux + uy * uy + uz * uz);
+        if (uLen < 1.0e-8) {
+            return;
+        }
+        ux /= uLen;
+        uy /= uLen;
+        uz /= uLen;
+        double vx = dy * uz - dz * uy;
+        double vy = dz * ux - dx * uz;
+        double vz = dx * uy - dy * ux;
+
+        final int sides = 8;
+        Vec3[] shaftStartRing = new Vec3[sides];
+        Vec3[] shaftEndRing = new Vec3[sides];
+        Vec3[] coneBaseRing = new Vec3[sides];
+        Vec3 shaftEnd = start.add(dx * shaftEndLen, dy * shaftEndLen, dz * shaftEndLen);
+        Vec3 coneBase = start.add(dx * coneBaseLen, dy * coneBaseLen, dz * coneBaseLen);
+        Vec3 tip = start.add(dx * length, dy * length, dz * length);
+
+        for (int i = 0; i < sides; i++) {
+            double ang = (Math.PI * 2.0 * i) / sides;
+            double cos = Math.cos(ang);
+            double sin = Math.sin(ang);
+            double rx = ux * cos + vx * sin;
+            double ry = uy * cos + vy * sin;
+            double rz = uz * cos + vz * sin;
+            shaftStartRing[i] = start.add(rx * shaftRadius, ry * shaftRadius, rz * shaftRadius);
+            shaftEndRing[i] = shaftEnd.add(rx * shaftRadius, ry * shaftRadius, rz * shaftRadius);
+            coneBaseRing[i] = coneBase.add(rx * coneRadius, ry * coneRadius, rz * coneRadius);
+        }
+
+        final double fUx = ux, fUy = uy, fUz = uz;
+        Gizmos.addGizmo((GizmoPrimitives primitives, float alphaMultiplier) -> {
+            for (int i = 0; i < sides; i++) {
+                int next = (i + 1) % sides;
+                float shade = 0.84f + 0.16f * (float) (0.5 + 0.5 * Math.sin((Math.PI * 2.0 * i) / sides));
+                int sideColor = shadeColor(color, shade, alphaMultiplier);
+                primitives.addQuad(
+                        shaftStartRing[i], shaftStartRing[next],
+                        shaftEndRing[next], shaftEndRing[i],
+                        sideColor);
+            }
+            // Cone lateral surface as a triangle fan from tip around the base ring.
+            Vec3[] coneFan = new Vec3[sides + 2];
+            coneFan[0] = tip;
+            for (int i = 0; i <= sides; i++) {
+                coneFan[i + 1] = coneBaseRing[i % sides];
+            }
+            primitives.addTriangleFan(coneFan, shadeColor(color, 1.0f, alphaMultiplier));
+
+            // Cone underside base cap so looking from behind still shows a solid head.
+            Vec3[] capFan = new Vec3[sides + 2];
+            capFan[0] = coneBase;
+            for (int i = 0; i <= sides; i++) {
+                capFan[i + 1] = coneBaseRing[(sides - (i % sides)) % sides];
+            }
+            primitives.addTriangleFan(capFan, shadeColor(color, 0.78f, alphaMultiplier));
+        }).setAlwaysOnTop();
+    }
+
+    /** Emits a flat horizontal 3D ribbon ring for the interactive Y-rotation handle. */
+    private static void emitThickRing(Vec3 center, double radius, int color, boolean hot) {
+        double halfW = Math.max(0.035, Math.min(0.28, radius * (hot ? 0.035 : 0.022)));
+        double rInner = Math.max(0.1, radius - halfW);
+        double rOuter = radius + halfW;
+        final int segments = 36;
+        Gizmos.addGizmo((GizmoPrimitives primitives, float alphaMultiplier) -> {
+            int argb = shadeColor(color, 1.0f, alphaMultiplier);
+            for (int i = 0; i < segments; i++) {
+                double a0 = (Math.PI * 2.0 * i) / segments;
+                double a1 = (Math.PI * 2.0 * (i + 1)) / segments;
+                double c0 = Math.cos(a0);
+                double s0 = Math.sin(a0);
+                double c1 = Math.cos(a1);
+                double s1 = Math.sin(a1);
+                primitives.addQuad(
+                        center.add(c0 * rInner, 0.0, s0 * rInner),
+                        center.add(c0 * rOuter, 0.0, s0 * rOuter),
+                        center.add(c1 * rOuter, 0.0, s1 * rOuter),
+                        center.add(c1 * rInner, 0.0, s1 * rInner),
+                        argb);
+            }
+        }).setAlwaysOnTop();
+    }
+
+    private static int shadeColor(int argb, float factor, float alphaMultiplier) {
+        int a = Math.max(0, Math.min(255, Math.round(((argb >>> 24) & 0xFF) * alphaMultiplier)));
+        int r = Math.max(0, Math.min(255, Math.round(((argb >>> 16) & 0xFF) * factor)));
+        int g = Math.max(0, Math.min(255, Math.round(((argb >>> 8) & 0xFF) * factor)));
+        int b = Math.max(0, Math.min(255, Math.round((argb & 0xFF) * factor)));
+        return (a << 24) | (r << 16) | (g << 8) | b;
     }
 
     private static void emitDatumPlaneGrid(

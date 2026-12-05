@@ -340,4 +340,36 @@ public final class SelectionGizmoMath {
         }
         return BlockBox.between(minX, minY, minZ, maxX, maxY, maxZ);
     }
+
+    /**
+     * Moves {@code corner} freely in 3D world space by {@code (dx, dy, dz)} while keeping the
+     * diagonally opposite corner anchored, returning a normalized {@link BlockBox}.
+     */
+    public static BlockBox resizeCornerFree(BlockBox initial, Corner corner, int dx, int dy, int dz) {
+        Objects.requireNonNull(initial, "initial");
+        Objects.requireNonNull(corner, "corner");
+        int minX = initial.minX();
+        int minY = initial.minY();
+        int minZ = initial.minZ();
+        int maxX = initial.maxX();
+        int maxY = initial.maxY();
+        int maxZ = initial.maxZ();
+
+        if (corner.isMaxX()) {
+            maxX += dx;
+        } else {
+            minX += dx;
+        }
+        if (corner.isMaxY()) {
+            maxY += dy;
+        } else {
+            minY += dy;
+        }
+        if (corner.isMaxZ()) {
+            maxZ += dz;
+        } else {
+            minZ += dz;
+        }
+        return BlockBox.between(minX, minY, minZ, maxX, maxY, maxZ);
+    }
 }

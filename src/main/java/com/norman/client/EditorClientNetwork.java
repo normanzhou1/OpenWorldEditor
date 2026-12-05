@@ -3,6 +3,7 @@ package com.norman.client;
 import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.ldlib.EditorSession;
 import com.norman.client.tool.ClientBlueprintPreview;
+import com.norman.client.tool.EditorTools;
 import com.norman.openworldeditor.engine.core.blueprint.BlockStateId;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.volume.MirrorAxis;
@@ -43,8 +44,10 @@ public final class EditorClientNetwork {
     public static void register() {
         NeoForgeNetwork.setClientEditorStateListener(
                 payload -> EditorSession.onServerState(Minecraft.getInstance(), payload));
-        NeoForgeNetwork.setClientSelectionStateListener(
-                ClientHistoryManager::onSelectionStatePacket);
+        NeoForgeNetwork.setClientSelectionStateListener(payload -> {
+            EditorTools.BOX_SELECT.onServerSelectionState(payload);
+            ClientHistoryManager.onSelectionStatePacket(payload);
+        });
         NeoForgeNetwork.setClientBlockEditListener(
                 payload -> ClientHistoryManager.onBlockEditResult(Minecraft.getInstance(), payload));
         NeoForgeNetwork.setClientClipboardSyncListener(

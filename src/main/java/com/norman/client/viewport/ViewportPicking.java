@@ -18,6 +18,10 @@ public final class ViewportPicking {
     /** Maximum block-picking reach from the free camera. */
     public static final double REACH_BLOCKS = 192.0;
 
+    /** Result of a surface raycast carrying block position, placement surface Y, and camera distance. */
+    public record SurfacePick(BlockPos pos, int surfaceY, double distance) {
+    }
+
     private ViewportPicking() {
     }
 
@@ -28,6 +32,53 @@ public final class ViewportPicking {
     public static BlockPos pickBlock(Minecraft client, double mouseX, double mouseY, double maxDistance) {
         BlockHitResult hit = raycastBlock(client, mouseX, mouseY, maxDistance);
         return hit == null ? null : hit.getBlockPos();
+    }
+
+    /**
+     * Picks a solid block surface for coarse placement: {@code surfaceY = hit.getY() + 1},
+     * carrying the exact Euclidean distance from the camera eye.
+     */
+    public static SurfacePick pickSolidSurface(Minecraft client, double mouseX, double mouseY, double maxDistance) {
+        BlockHitResult hit = raycastBlock(client, mouseX, mouseY, maxDistance);
+        if (hit == null) {
+            return null;
+        }
+        EditorCamera camera = EditorViewport.camera();
+        Vec3 from = new Vec3(camera.x(), camera.y(), camera.z());
+        BlockPos pos = hit.getBlockPos();
+        return new SurfacePick(pos, pos.getY() + 1, from.distanceTo(hit.getLocation()));
+    }
+
+    /**
+     * Intersects the viewport ray with horizontal plane {@code y = planeY} and returns a
+     * {@link SurfacePick} at {@code surfaceY} with the ray distance {@code t}, or {@code null}.
+     */
+    public static SurfacePick pickHorizontalPlaneSurface(
+            Minecraft client, double mouseX, double mouseY, double planeY, int surfaceY, double maxDistance) {
+        if (!EditorViewport.isActive() || client.level == null) {
+            return null;
+        }
+        EditorViewport.Presentation presentation =
+                EditorViewport.presentation(client.getWindow(), EditorViewport.viewportRect());
+        if (!presentation.rect().contains(mouseX, mouseY)) {
+            return null;
+        }
+        EditorCamera camera = EditorViewport.camera();
+        double[] dir = EditorCameraController.worldDirection(client, camera, mouseX, mouseY);
+        if (dir == null || Math.abs(dir[1]) <= 1e-5) {
+            return null;
+        }
+        double t = (planeY - camera.y()) / dir[1];
+        if (t <= 0.5 || t > maxDistance) {
+            return null;
+        }
+        double hitX = camera.x() + dir[0] * t;
+        double hitZ = camera.z() + dir[2] * t;
+        BlockPos pos = new BlockPos(
+                (int) Math.floor(hitX),
+                surfaceY - 1,
+                (int) Math.floor(hitZ));
+        return new SurfacePick(pos, surfaceY, t);
     }
 
     /**
