@@ -3,6 +3,7 @@ package com.norman.openworldeditor.engine.world.compat;
 import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.volume.HorizontalTransform;
+import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
 import com.norman.openworldeditor.engine.world.NbtSanitizer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
@@ -162,6 +163,36 @@ public final class ModCompatRegistry {
                 CompoundTag captured = bridge.captureClientFillData(level, pos, state);
                 if (captured != null) {
                     return captured;
+                }
+            }
+        }
+        return null;
+    }
+
+    public static BlockState resolvePalettePick(Level level, BlockPos pos, BlockState state) {
+        if (level == null || pos == null || state == null || state.isAir()) {
+            return state;
+        }
+        for (ModCompatBridge bridge : BRIDGES) {
+            if (bridge.isAvailable()) {
+                BlockState resolved = bridge.resolvePalettePick(level, pos, state);
+                if (resolved != null && !resolved.equals(state)) {
+                    return resolved;
+                }
+            }
+        }
+        return state;
+    }
+
+    public static PalettedVolume<BlockState, CompoundTag> synthesizePlacementVolume(BlockState state) {
+        if (state == null || state.isAir()) {
+            return null;
+        }
+        for (ModCompatBridge bridge : BRIDGES) {
+            if (bridge.isAvailable()) {
+                PalettedVolume<BlockState, CompoundTag> volume = bridge.synthesizePlacementVolume(state);
+                if (volume != null) {
+                    return volume;
                 }
             }
         }

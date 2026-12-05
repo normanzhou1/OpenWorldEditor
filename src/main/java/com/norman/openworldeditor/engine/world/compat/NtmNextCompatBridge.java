@@ -3,9 +3,11 @@ package com.norman.openworldeditor.engine.world.compat;
 import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.volume.HorizontalTransform;
+import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
 import com.norman.openworldeditor.engine.world.BlockStateTransformHelper;
 import com.norman.openworldeditor.engine.world.NbtSanitizer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -16,10 +18,12 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.Fluids;
@@ -58,6 +62,11 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
     private final Class<?> multiblockCellClass;
     private final MethodHandle multiblockCoreIsCellState;
     private final MethodHandle multiblockCoreReindexLoadedCells;
+    private final MethodHandle multiblockCoreFootprint;
+    private final MethodHandle multiblockCoreGetDirModified;
+    private final MethodHandle footprintLayoutOffsets;
+    private final MethodHandle footprintLayoutStates;
+    private final MethodHandle multiblockSurfaceCoreOfAny;
     private final Class<?> machineBlockEntityClass;
     private final MethodHandle machineSyncToTracking;
     private final Class<?> fluidDuctClass;
@@ -84,6 +93,11 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
         Class<?> cCell = null;
         MethodHandle mCoreIsCellState = null;
         MethodHandle mCoreReindexLoadedCells = null;
+        MethodHandle mCoreFootprint = null;
+        MethodHandle mCoreGetDirModified = null;
+        MethodHandle mLayoutOffsets = null;
+        MethodHandle mLayoutStates = null;
+        MethodHandle mSurfaceCoreOfAny = null;
         Class<?> cMachineBe = null;
         MethodHandle mMachineSyncToTracking = null;
         Class<?> cFluidDuct = null;
@@ -138,6 +152,24 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
                 mCoreReindexLoadedCells = null;
             }
             try {
+                Class<?> cLayout = Class.forName("com.hbm.blocks.multiblock.MultiblockFootprint$Layout", false, cl);
+                Class<?> cSurface = Class.forName("com.hbm.blocks.multiblock.MultiblockSurface", false, cl);
+                mCoreFootprint = lookup.findVirtual(cCore, "footprint",
+                        MethodType.methodType(cLayout, Direction.class));
+                mCoreGetDirModified = lookup.findVirtual(cCore, "getDirModified",
+                        MethodType.methodType(Direction.class, Direction.class));
+                mLayoutOffsets = lookup.findGetter(cLayout, "offsets", long[].class);
+                mLayoutStates = lookup.findGetter(cLayout, "states", BlockState[].class);
+                mSurfaceCoreOfAny = lookup.findStatic(cSurface, "coreOfAny",
+                        MethodType.methodType(BlockPos.class, Level.class, BlockPos.class, BlockState.class));
+            } catch (Throwable ignored) {
+                mCoreFootprint = null;
+                mCoreGetDirModified = null;
+                mLayoutOffsets = null;
+                mLayoutStates = null;
+                mSurfaceCoreOfAny = null;
+            }
+            try {
                 cMachineBe = Class.forName("com.hbm.blockentity.MachineBlockEntity", false, cl);
                 mMachineSyncToTracking = lookup.findVirtual(cMachineBe, "syncToTracking",
                         MethodType.methodType(void.class));
@@ -180,6 +212,11 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
         this.multiblockCellClass = cCell;
         this.multiblockCoreIsCellState = mCoreIsCellState;
         this.multiblockCoreReindexLoadedCells = mCoreReindexLoadedCells;
+        this.multiblockCoreFootprint = mCoreFootprint;
+        this.multiblockCoreGetDirModified = mCoreGetDirModified;
+        this.footprintLayoutOffsets = mLayoutOffsets;
+        this.footprintLayoutStates = mLayoutStates;
+        this.multiblockSurfaceCoreOfAny = mSurfaceCoreOfAny;
         this.machineBlockEntityClass = cMachineBe;
         this.machineSyncToTracking = mMachineSyncToTracking;
         this.fluidDuctClass = cFluidDuct;
@@ -322,9 +359,119 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
         }
         Object block = targetState.getBlock();
         if (multiblockCoreClass.isInstance(block) || multiblockCellClass.isInstance(block)) {
-            return Optional.of("NTM 多方块机器核心/占位块不支持选区填充，请手动放置后使用选区复制/移动");
+            return Optional.of("NTM 多方块机器核心/占位块不支持选区填充/铺线，请使用放置工具 (4) 或选区复制/移动");
         }
         return Optional.empty();
+    }
+
+    @Override
+    public BlockState resolvePalettePick(Level level, BlockPos pos, BlockState state) {
+        if (!available || level == null || pos == null || state == null || state.isAir()) {
+            return state;
+        }
+        if (multiblockCellClass.isInstance(state.getBlock()) || isFoldedCoreCell(state)) {
+            if (multiblockSurfaceCoreOfAny != null) {
+                try {
+                    BlockPos corePos = (BlockPos) multiblockSurfaceCoreOfAny.invoke(level, pos, state);
+                    if (corePos != null) {
+                        BlockState coreState = level.getBlockState(corePos);
+                        if (multiblockCoreClass.isInstance(coreState.getBlock()) && !isFoldedCoreCell(coreState)) {
+                            return normalizeCorePlacementState(coreState);
+                        }
+                    }
+                } catch (Throwable t) {
+                    LOGGER.warn("MultiblockSurface.coreOfAny failed at {}: {}", pos, t.toString());
+                }
+            }
+            return state;
+        }
+        if (multiblockCoreClass.isInstance(state.getBlock())) {
+            return normalizeCorePlacementState(state);
+        }
+        return state;
+    }
+
+    @Override
+    public PalettedVolume<BlockState, CompoundTag> synthesizePlacementVolume(BlockState state) {
+        if (!available
+                || state == null
+                || state.isAir()
+                || !multiblockCoreClass.isInstance(state.getBlock())
+                || multiblockCoreFootprint == null
+                || footprintLayoutOffsets == null
+                || footprintLayoutStates == null) {
+            return null;
+        }
+        BlockState coreState = normalizeCorePlacementState(state);
+        Direction facing = coreState.hasProperty(BlockStateProperties.HORIZONTAL_FACING)
+                ? coreState.getValue(BlockStateProperties.HORIZONTAL_FACING)
+                : Direction.NORTH;
+        try {
+            Object layout = multiblockCoreFootprint.invoke(coreState.getBlock(), facing);
+            if (layout == null) {
+                return null;
+            }
+            long[] offsets = (long[]) footprintLayoutOffsets.invoke(layout);
+            BlockState[] states = (BlockState[]) footprintLayoutStates.invoke(layout);
+            if (offsets == null || states == null || offsets.length != states.length) {
+                return null;
+            }
+            int minX = 0, minY = 0, minZ = 0;
+            int maxX = 0, maxY = 0, maxZ = 0;
+            for (long offset : offsets) {
+                int dx = BlockPos.getX(offset);
+                int dy = BlockPos.getY(offset);
+                int dz = BlockPos.getZ(offset);
+                minX = Math.min(minX, dx);
+                minY = Math.min(minY, dy);
+                minZ = Math.min(minZ, dz);
+                maxX = Math.max(maxX, dx);
+                maxY = Math.max(maxY, dy);
+                maxZ = Math.max(maxZ, dz);
+            }
+            int sizeX = maxX - minX + 1;
+            int sizeY = maxY - minY + 1;
+            int sizeZ = maxZ - minZ + 1;
+            PalettedVolume<BlockState, CompoundTag> volume =
+                    PalettedVolume.empty(sizeX, sizeY, sizeZ, Blocks.AIR.defaultBlockState());
+            volume.set(-minX, -minY, -minZ, coreState);
+            for (int i = 0; i < offsets.length; i++) {
+                BlockState cellState = states[i];
+                if (cellState == null || cellState.isAir()) {
+                    continue;
+                }
+                long offset = offsets[i];
+                int lx = -minX + BlockPos.getX(offset);
+                int ly = -minY + BlockPos.getY(offset);
+                int lz = -minZ + BlockPos.getZ(offset);
+                volume.set(lx, ly, lz, cellState);
+            }
+            return volume;
+        } catch (Throwable t) {
+            LOGGER.warn("Failed to synthesize multiblock placement volume for {}: {}", state, t.toString());
+            return null;
+        }
+    }
+
+    private BlockState normalizeCorePlacementState(BlockState state) {
+        Block block = state.getBlock();
+        BlockState clean = block.defaultBlockState();
+        if (clean.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            Direction facing = state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)
+                    ? state.getValue(BlockStateProperties.HORIZONTAL_FACING)
+                    : clean.getValue(BlockStateProperties.HORIZONTAL_FACING);
+            if (multiblockCoreGetDirModified != null) {
+                try {
+                    Direction modified = (Direction) multiblockCoreGetDirModified.invoke(block, facing);
+                    if (modified != null && modified.getAxis().isHorizontal()) {
+                        facing = modified;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            clean = clean.setValue(BlockStateProperties.HORIZONTAL_FACING, facing);
+        }
+        return clean;
     }
 
     @Override

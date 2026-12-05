@@ -35,6 +35,8 @@ public final class EditorTools {
         active = tool;
         if (tool == FOUNDATION) {
             FOUNDATION.ensureDatumInitialized(Minecraft.getInstance());
+        } else if (tool == PLACEMENT) {
+            PLACEMENT.syncPaletteMultiblock(Minecraft.getInstance());
         }
     }
 

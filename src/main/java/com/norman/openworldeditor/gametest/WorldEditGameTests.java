@@ -8,7 +8,9 @@ import com.norman.openworldeditor.engine.core.blueprint.LitematicaCodec;
 import com.norman.openworldeditor.engine.core.blueprint.VanillaStructureCodec;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.volume.HorizontalTransform;
+import com.norman.openworldeditor.engine.core.volume.MirrorAxis;
 import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
+import com.norman.openworldeditor.engine.core.volume.Rotation90;
 import com.norman.openworldeditor.engine.core.world.ExecutionContext;
 import com.norman.openworldeditor.engine.core.world.FoundationFillMode;
 import com.norman.openworldeditor.engine.core.world.PlanarizeOptions;
@@ -115,6 +117,8 @@ public final class WorldEditGameTests {
             fnKey("sparse_blocks_and_ntm_pipe_route_undo");
     private static final ResourceKey<Consumer<GameTestHelper>> BLUEPRINT_MULTI_STAMP_CONFLICT_FN =
             fnKey("blueprint_multi_stamp_conflict_and_force_place");
+    private static final ResourceKey<Consumer<GameTestHelper>> NTM_NEXT_SYNTHESIZED_MULTIBLOCK_FN =
+            fnKey("ntm_next_synthesized_multiblock_placement_and_undo");
 
     static {
         TEST_FUNCTIONS.register(LARGE_FILL_AND_UNDO_FN.identifier().getPath(),
@@ -145,6 +149,8 @@ public final class WorldEditGameTests {
                 () -> WorldEditGameTests::sparseBlocksAndNtmPipeRouteUndo);
         TEST_FUNCTIONS.register(BLUEPRINT_MULTI_STAMP_CONFLICT_FN.identifier().getPath(),
                 () -> WorldEditGameTests::blueprintMultiStampConflictAndForcePlace);
+        TEST_FUNCTIONS.register(NTM_NEXT_SYNTHESIZED_MULTIBLOCK_FN.identifier().getPath(),
+                () -> WorldEditGameTests::ntmNextSynthesizedMultiblockPlacementAndUndo);
     }
 
     private WorldEditGameTests() {
@@ -176,6 +182,7 @@ public final class WorldEditGameTests {
         registerFunctionTest(event, NTM_NEXT_LIVE_COMPRESSOR_FN, data);
         registerFunctionTest(event, SPARSE_BLOCKS_AND_PIPE_ROUTE_FN, data);
         registerFunctionTest(event, BLUEPRINT_MULTI_STAMP_CONFLICT_FN, data);
+        registerFunctionTest(event, NTM_NEXT_SYNTHESIZED_MULTIBLOCK_FN, data);
     }
 
     private static void registerFunctionTest(
@@ -2183,6 +2190,234 @@ public final class WorldEditGameTests {
                             new BlockBox(baseOrigin.getX(), baseOrigin.getY(), baseOrigin.getZ(),
                                     baseOrigin.getX() + 5, baseOrigin.getY() + 2, baseOrigin.getZ() + 2),
                             "during blueprint multi-stamp undo");
+                    ServerHistoryStore.clearPlayer(playerId);
+                })
+                .thenSucceed();
+    }
+
+    private static void ntmNextSynthesizedMultiblockPlacementAndUndo(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        if (!NtmNextCompatBridge.INSTANCE.isAvailable()) {
+            helper.assertTrue(
+                    ModCompatRegistry.synthesizePlacementVolume(Blocks.STONE.defaultBlockState()) == null,
+                    "Vanilla block should not synthesize a multiblock placement volume");
+            BlockPos probe = helper.absolutePos(new BlockPos(2, 2, 2));
+            BlockState stone = Blocks.STONE.defaultBlockState();
+            helper.assertTrue(
+                    ModCompatRegistry.resolvePalettePick(level, probe, stone).equals(stone),
+                    "Vanilla block pick should remain unchanged");
+            helper.succeed();
+            return;
+        }
+
+        Block compressorBlock = BuiltInRegistries.BLOCK
+                .getOptional(Identifier.parse("hbm:machine_compressor"))
+                .orElseThrow(() -> new AssertionError("Missing hbm:machine_compressor"));
+        Block rbmkBlock = BuiltInRegistries.BLOCK
+                .getOptional(Identifier.parse("hbm:rbmk_fuel_rod"))
+                .orElseThrow(() -> new AssertionError("Missing hbm:rbmk_fuel_rod"));
+
+        PalettedVolume<BlockState, CompoundTag> compBase =
+                ModCompatRegistry.synthesizePlacementVolume(compressorBlock.defaultBlockState());
+        PalettedVolume<BlockState, CompoundTag> rbmkBase =
+                ModCompatRegistry.synthesizePlacementVolume(rbmkBlock.defaultBlockState());
+        helper.assertTrue(compBase != null && compBase.volume() > 1,
+                "Compressor should synthesize a >1x1x1 blueprint volume");
+        helper.assertTrue(rbmkBase != null && rbmkBase.sizeY() > 1,
+                "RBMK column should synthesize a multi-block-tall blueprint volume");
+
+        // Match exact client->server upload path: toBlueprint -> BlueprintCodec -> fromBlueprint -> transformVolume(CW_90)
+        Blueprint compBp = BlockStateTransformHelper.toBlueprint(
+                compBase, "compressor-auto", "test", CopyStrategy.FULL_DATA);
+        Blueprint rbmkBp = BlockStateTransformHelper.toBlueprint(
+                rbmkBase, "rbmk-auto", "test", CopyStrategy.FULL_DATA);
+        PalettedVolume<BlockState, CompoundTag> compUploaded;
+        PalettedVolume<BlockState, CompoundTag> rbmkUploaded;
+        try {
+            compUploaded = BlockStateTransformHelper.fromBlueprint(BlueprintCodec.read(BlueprintCodec.write(compBp)));
+            rbmkUploaded = BlockStateTransformHelper.fromBlueprint(BlueprintCodec.read(BlueprintCodec.write(rbmkBp)));
+        } catch (IOException e) {
+            throw new AssertionError("Failed codec round-trip for synthesized multiblock", e);
+        }
+        PalettedVolume<BlockState, CompoundTag> compRotated = BlockStateTransformHelper.transformVolume(
+                compUploaded,
+                HorizontalTransform.of(MirrorAxis.NONE, Rotation90.CLOCKWISE_90),
+                CopyStrategy.FULL_DATA,
+                level.registryAccess());
+
+        UUID playerId = UUID.randomUUID();
+        ExecutionContext ctx = ExecutionContext.creative(playerId);
+        BlockPos baseOrigin = helper.absolutePos(new BlockPos(2, 2, 2));
+        BlockPos comp1Origin = baseOrigin;
+        BlockPos comp2Origin = baseOrigin.offset(compRotated.sizeX() + 2, 0, 0);
+        BlockPos rbmk1Origin = baseOrigin.offset(0, 0, compRotated.sizeZ() + 3);
+        BlockPos rbmk2Origin = rbmk1Origin.offset(2, 0, 0);
+
+        // Place an obstacle inside comp2's footprint (not necessarily at core) to verify whole-stamp conflict avoidance
+        BlockPos comp2Obstacle = null;
+        for (int ly = 0; ly < compRotated.sizeY() && comp2Obstacle == null; ly++) {
+            for (int lz = 0; lz < compRotated.sizeZ() && comp2Obstacle == null; lz++) {
+                for (int lx = 0; lx < compRotated.sizeX(); lx++) {
+                    BlockState s = compRotated.get(lx, ly, lz);
+                    if (s != null && !s.isAir() && !s.is(compressorBlock)) {
+                        comp2Obstacle = comp2Origin.offset(lx, ly, lz);
+                        level.setBlock(comp2Obstacle, Blocks.STONE.defaultBlockState(), Block.UPDATE_ALL);
+                        break;
+                    }
+                }
+            }
+        }
+        helper.assertTrue(comp2Obstacle != null, "Expected at least one dummy cell in rotated Compressor");
+        final BlockPos obstaclePos = comp2Obstacle;
+
+        AtomicReference<JobOutcome> compPlaceRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> rbmkPlaceRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> undoRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> redoRef = new AtomicReference<>();
+
+        EditTaskScheduler.enqueueBlueprintStamps(
+                ctx, level, List.of(comp1Origin, comp2Origin), compRotated, false, false,
+                "ntm-synth-comp",
+                (ok, txId, aff, bytes, msg) -> compPlaceRef.set(new JobOutcome(ok, txId, aff, msg)));
+        EditTaskScheduler.enqueueBlueprintStamps(
+                ctx, level, List.of(rbmk1Origin, rbmk2Origin), rbmkUploaded, false, false,
+                "ntm-synth-rbmk",
+                (ok, txId, aff, bytes, msg) -> rbmkPlaceRef.set(new JobOutcome(ok, txId, aff, msg)));
+
+        AtomicReference<BlockPos> comp1CoreRef = new AtomicReference<>();
+        AtomicReference<BlockPos> comp1DummyRef = new AtomicReference<>();
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(
+                        compPlaceRef.get() != null && rbmkPlaceRef.get() != null,
+                        "NTM synthesized multiblock placements should finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(compPlaceRef.get().success(),
+                            "Compressor stamp placement failed: " + compPlaceRef.get().message());
+                    helper.assertTrue(rbmkPlaceRef.get().success(),
+                            "RBMK stamp placement failed: " + rbmkPlaceRef.get().message());
+
+                    try {
+                        Class<?> cSurface = Class.forName("com.hbm.blocks.multiblock.MultiblockSurface");
+                        var mIndexedCore = cSurface.getMethod("indexedCore", ServerLevel.class, BlockPos.class);
+
+                        BlockPos comp1Core = null;
+                        BlockPos comp1Dummy = null;
+                        for (int ly = 0; ly < compRotated.sizeY(); ly++) {
+                            for (int lz = 0; lz < compRotated.sizeZ(); lz++) {
+                                for (int lx = 0; lx < compRotated.sizeX(); lx++) {
+                                    BlockState expected = compRotated.get(lx, ly, lz);
+                                    if (expected == null || expected.isAir()) {
+                                        continue;
+                                    }
+                                    BlockPos wp = comp1Origin.offset(lx, ly, lz);
+                                    BlockState live = level.getBlockState(wp);
+                                    if (expected.is(compressorBlock)) {
+                                        comp1Core = wp;
+                                        helper.assertTrue(live.is(compressorBlock) && level.getBlockEntity(wp) != null,
+                                                "Placed Compressor core should have live BE at " + wp);
+                                    } else {
+                                        comp1Dummy = wp;
+                                        helper.assertTrue(!live.isAir(),
+                                                "Placed Compressor dummy cell missing at " + wp);
+                                    }
+                                }
+                            }
+                        }
+                        helper.assertTrue(comp1Core != null && comp1Dummy != null,
+                                "Expected placed Compressor core and dummy cell");
+                        comp1CoreRef.set(comp1Core);
+                        comp1DummyRef.set(comp1Dummy);
+
+                        BlockPos indexed = (BlockPos) mIndexedCore.invoke(null, level, comp1Dummy);
+                        helper.assertTrue(comp1Core.equals(indexed),
+                                "Compressor dummy cell should index to core " + comp1Core + ", got " + indexed);
+
+                        // Verify eyedropper pick resolution on dummy cell
+                        BlockState pickedComp = ModCompatRegistry.resolvePalettePick(
+                                level, comp1Dummy, level.getBlockState(comp1Dummy));
+                        helper.assertTrue(pickedComp.is(compressorBlock),
+                                "Picking Compressor dummy cell should resolve to core block, got " + pickedComp);
+
+                        // Verify comp2 was skipped as a whole due to obstacle
+                        helper.assertTrue(level.getBlockState(obstaclePos).is(Blocks.STONE),
+                                "Conflicting comp2 obstacle should remain untouched");
+                        for (int ly = 0; ly < compRotated.sizeY(); ly++) {
+                            for (int lz = 0; lz < compRotated.sizeZ(); lz++) {
+                                for (int lx = 0; lx < compRotated.sizeX(); lx++) {
+                                    BlockPos wp = comp2Origin.offset(lx, ly, lz);
+                                    if (!wp.equals(obstaclePos)) {
+                                        helper.assertTrue(level.getBlockState(wp).isAir(),
+                                                "Skipped comp2 must not leave stray cell at " + wp);
+                                    }
+                                }
+                            }
+                        }
+
+                        // Verify both RBMK columns & top-cell pick resolution
+                        for (BlockPos rbmkOrigin : List.of(rbmk1Origin, rbmk2Origin)) {
+                            helper.assertTrue(level.getBlockState(rbmkOrigin).is(rbmkBlock)
+                                            && level.getBlockEntity(rbmkOrigin) != null,
+                                    "RBMK core should have live BE at " + rbmkOrigin);
+                            BlockPos topPos = rbmkOrigin.above(rbmkUploaded.sizeY() - 1);
+                            BlockState topState = level.getBlockState(topPos);
+                            helper.assertTrue(topState.is(rbmkBlock),
+                                    "RBMK top cell missing at " + topPos);
+                            BlockPos rbmkIndexed = (BlockPos) mIndexedCore.invoke(null, level, topPos);
+                            helper.assertTrue(rbmkOrigin.equals(rbmkIndexed),
+                                    "RBMK top cell should index to " + rbmkOrigin + ", got " + rbmkIndexed);
+                            BlockState pickedRbmk = ModCompatRegistry.resolvePalettePick(level, topPos, topState);
+                            helper.assertTrue(pickedRbmk.equals(rbmkBlock.defaultBlockState()),
+                                    "Picking RBMK top cell should resolve to clean CORE state, got " + pickedRbmk);
+                        }
+
+                        BlockEditRecord recComp = ServerHistoryStore.find(playerId, compPlaceRef.get().txId()).orElseThrow();
+                        BlockEditRecord recRbmk = ServerHistoryStore.find(playerId, rbmkPlaceRef.get().txId()).orElseThrow();
+                        EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(recRbmk, recComp), true,
+                                (ok, txId, aff, bytes, msg) -> undoRef.set(new JobOutcome(ok, txId, aff, msg)));
+                    } catch (Throwable t) {
+                        helper.fail("Failed NTM synthesized multiblock verification: " + t);
+                    }
+                })
+                .thenWaitUntil(() -> helper.assertTrue(undoRef.get() != null, "NTM synthesized undo finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(undoRef.get().success(), "Undo failed: " + undoRef.get().message());
+                    helper.assertTrue(level.getBlockState(comp1CoreRef.get()).isAir(),
+                            "Undo should remove Compressor core");
+                    helper.assertTrue(level.getBlockState(comp1DummyRef.get()).isAir(),
+                            "Undo should remove Compressor dummy cell");
+                    helper.assertTrue(level.getBlockState(rbmk1Origin).isAir(),
+                            "Undo should remove RBMK 1 core");
+                    helper.assertTrue(level.getBlockState(rbmk2Origin.above(rbmkUploaded.sizeY() - 1)).isAir(),
+                            "Undo should remove RBMK 2 top cell");
+                    assertNoItemDrops(helper, level,
+                            new BlockBox(baseOrigin.getX() - 1, baseOrigin.getY() - 1, baseOrigin.getZ() - 1,
+                                    baseOrigin.getX() + 20, baseOrigin.getY() + 12, baseOrigin.getZ() + 20),
+                            "during NTM synthesized multiblock undo");
+
+                    BlockEditRecord recComp = ServerHistoryStore.find(playerId, compPlaceRef.get().txId()).orElseThrow();
+                    BlockEditRecord recRbmk = ServerHistoryStore.find(playerId, rbmkPlaceRef.get().txId()).orElseThrow();
+                    EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(recComp, recRbmk), false,
+                            (ok, txId, aff, bytes, msg) -> redoRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(redoRef.get() != null, "NTM synthesized redo finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(redoRef.get().success(), "Redo failed: " + redoRef.get().message());
+                    try {
+                        Class<?> cSurface = Class.forName("com.hbm.blocks.multiblock.MultiblockSurface");
+                        var mIndexedCore = cSurface.getMethod("indexedCore", ServerLevel.class, BlockPos.class);
+                        helper.assertTrue(comp1CoreRef.get().equals(mIndexedCore.invoke(null, level, comp1DummyRef.get())),
+                                "Redo should restore Compressor cell index");
+                        helper.assertTrue(rbmk1Origin.equals(
+                                        mIndexedCore.invoke(null, level, rbmk1Origin.above(rbmkUploaded.sizeY() - 1))),
+                                "Redo should restore RBMK 1 cell index");
+                        helper.assertTrue(level.getBlockEntity(comp1CoreRef.get()) != null,
+                                "Redo should restore Compressor BE");
+                        helper.assertTrue(level.getBlockEntity(rbmk1Origin) != null,
+                                "Redo should restore RBMK 1 BE");
+                    } catch (Throwable t) {
+                        helper.fail("Failed NTM synthesized redo verification: " + t);
+                    }
                     ServerHistoryStore.clearPlayer(playerId);
                 })
                 .thenSucceed();

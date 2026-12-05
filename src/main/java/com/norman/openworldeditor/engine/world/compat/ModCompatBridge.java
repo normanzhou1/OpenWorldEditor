@@ -3,6 +3,7 @@ package com.norman.openworldeditor.engine.world.compat;
 import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.volume.HorizontalTransform;
+import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
@@ -82,6 +83,22 @@ public interface ModCompatBridge {
 
     /** Captures lightweight client-side compat metadata when the eyedropper samples {@code pos}. */
     default CompoundTag captureClientFillData(Level level, BlockPos pos, BlockState state) {
+        return null;
+    }
+
+    /**
+     * Resolves a picked world block (such as a multiblock dummy or folded cell) to a clean
+     * placeable core {@link BlockState}, or returns {@code state} unchanged.
+     */
+    default BlockState resolvePalettePick(Level level, BlockPos pos, BlockState state) {
+        return state;
+    }
+
+    /**
+     * Synthesizes a tight-fitting placement blueprint volume for single-item multiblock machines
+     * (e.g. NTM machines and RBMK columns), or returns {@code null} for ordinary 1×1×1 blocks.
+     */
+    default PalettedVolume<BlockState, CompoundTag> synthesizePlacementVolume(BlockState state) {
         return null;
     }
 

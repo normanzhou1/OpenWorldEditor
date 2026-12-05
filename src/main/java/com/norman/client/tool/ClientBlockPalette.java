@@ -110,6 +110,7 @@ public final class ClientBlockPalette {
         while (RECENT.size() > MAX_RECENT) {
             RECENT.removeLast();
         }
+        EditorTools.PLACEMENT.onPaletteSelectionChanged(Minecraft.getInstance());
     }
 
     public static boolean isEyedropperArmed() {
@@ -141,7 +142,8 @@ public final class ClientBlockPalette {
         if (hit == null) {
             return false;
         }
-        BlockState state = client.level.getBlockState(hit);
+        BlockState rawState = client.level.getBlockState(hit);
+        BlockState state = ModCompatRegistry.resolvePalettePick(client.level, hit, rawState);
         CompoundTag compatTag = ModCompatRegistry.captureClientFillData(client.level, hit, state);
         if (compatTag != null && BlockWriteClassifier.isConnectingBlock(state)) {
             state = state.getBlock().defaultBlockState();

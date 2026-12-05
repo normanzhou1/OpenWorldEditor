@@ -19,6 +19,7 @@ import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
 import com.norman.openworldeditor.engine.world.BlockStateCodecHelper;
 import com.norman.openworldeditor.engine.world.BlockStateTransformHelper;
 import com.norman.openworldeditor.engine.world.compat.ModCompatRegistry;
+import com.norman.openworldeditor.network.protocol.ClientEditorState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
@@ -27,10 +28,12 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import org.lwjgl.glfw.GLFW;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -43,6 +46,13 @@ public final class PlacementTool implements EditorTool {
     public enum Mode {
         BLOCK,
         BLUEPRINT
+    }
+
+    public enum BlueprintSource {
+        NONE,
+        FILE,
+        CLIPBOARD,
+        PALETTE_MULTIBLOCK
     }
 
     private static final double AIR_MIN_DISTANCE = 2.0;
@@ -79,7 +89,11 @@ public final class PlacementTool implements EditorTool {
     private PalettedVolume<BlockState, CompoundTag> baseBlueprintVolume;
     private BomCalculator.Bom blueprintBom = new BomCalculator.Bom(List.of(), 0);
     private String blueprintName = "";
+    private BlueprintSource blueprintSource = BlueprintSource.NONE;
     private boolean usePlacementSlot;
+    private byte[] pendingUploadBytes;
+    private boolean placementSlotUploaded;
+    private ClientBlockPalette.PaletteEntry syncedPaletteEntry;
     private PalettedVolume<BlockState, CompoundTag> cachedTransformedVolume;
     private HorizontalTransform cachedTransformedTx;
     private BlueprintPreviewMesh cachedBlueprintMesh;
@@ -176,6 +190,10 @@ public final class PlacementTool implements EditorTool {
         return blueprintName;
     }
 
+    public BlueprintSource blueprintSource() {
+        return blueprintSource;
+    }
+
     public BomCalculator.Bom blueprintBom() {
         return blueprintBom;
     }
@@ -214,7 +232,10 @@ public final class PlacementTool implements EditorTool {
             this.baseBlueprintVolume = live;
             this.blueprintBom = BomCalculator.compute(bp.volume());
             this.blueprintName = bp.metadata().name();
+            this.blueprintSource = BlueprintSource.FILE;
             this.usePlacementSlot = true;
+            this.pendingUploadBytes = canonicalBytes;
+            this.placementSlotUploaded = false;
             this.mode = Mode.BLUEPRINT;
             this.transform = HorizontalTransform.IDENTITY;
             this.cachedTransformedVolume = null;
@@ -222,7 +243,10 @@ public final class PlacementTool implements EditorTool {
             this.cachedBlueprintMesh = null;
             this.stroking = false;
             this.strokePlanner.clear();
-            EditorClientNetwork.uploadBlueprint(bp.metadata().name(), canonicalBytes, true);
+            if (ClientEditorState.isActive()) {
+                EditorClientNetwork.uploadBlueprint(bp.metadata().name(), canonicalBytes, true);
+                this.placementSlotUploaded = true;
+            }
             EditorTools.select(EditorTools.PLACEMENT);
             rebuildPreviewOrigins(client);
             uiVersion++;
@@ -255,7 +279,10 @@ public final class PlacementTool implements EditorTool {
         this.baseBlueprintVolume = ClientBlueprintPreview.clipboardBaseVolume();
         this.blueprintBom = ClientBlueprintPreview.clipboardBom();
         this.blueprintName = ClientBlueprintPreview.clipboardName();
+        this.blueprintSource = BlueprintSource.CLIPBOARD;
         this.usePlacementSlot = false;
+        this.pendingUploadBytes = null;
+        this.placementSlotUploaded = true;
         this.mode = Mode.BLUEPRINT;
         this.transform = HorizontalTransform.IDENTITY;
         this.cachedTransformedVolume = null;
@@ -274,14 +301,98 @@ public final class PlacementTool implements EditorTool {
     }
 
     public void switchToBlockMode() {
-        if (mode == Mode.BLOCK) {
-            return;
-        }
+        blueprintSource = BlueprintSource.NONE;
+        syncedPaletteEntry = null;
+        clearBlueprintState();
         mode = Mode.BLOCK;
         stroking = false;
         strokePlanner.clear();
+        syncPaletteMultiblock(Minecraft.getInstance());
         rebuildPreviewOrigins(Minecraft.getInstance());
         uiVersion++;
+    }
+
+    public void onPaletteSelectionChanged(Minecraft client) {
+        syncPaletteMultiblock(client);
+    }
+
+    /**
+     * Automatically switches between single-block mode and a tightly-fitted machine blueprint when
+     * the active palette entry is a single-item multiblock machine (unless a file/clipboard
+     * blueprint is explicitly loaded).
+     */
+    public void syncPaletteMultiblock(Minecraft client) {
+        if (mode == Mode.BLUEPRINT
+                && (blueprintSource == BlueprintSource.FILE || blueprintSource == BlueprintSource.CLIPBOARD)) {
+            ensurePlacementSlotUploaded();
+            return;
+        }
+        ClientBlockPalette.PaletteEntry current = ClientBlockPalette.selectedEntry();
+        if (!Objects.equals(current, syncedPaletteEntry)) {
+            syncedPaletteEntry = current;
+            PalettedVolume<BlockState, CompoundTag> vol =
+                    ModCompatRegistry.synthesizePlacementVolume(current.state());
+            if (vol != null) {
+                String name = ModCompatRegistry
+                        .formatPaletteLabel(current.state(), current.compatTag())
+                        .getString();
+                Blueprint bp = BlockStateTransformHelper.toBlueprint(vol, name, "auto", CopyStrategy.FULL_DATA);
+                byte[] bytes;
+                try {
+                    bytes = BlueprintCodec.write(bp);
+                } catch (IOException e) {
+                    warnUnsupportedTransform("编码多方块蓝图失败: " + e.getMessage());
+                    return;
+                }
+                this.loadedBlueprint = bp;
+                this.baseBlueprintVolume = vol;
+                this.blueprintBom = BomCalculator.compute(bp.volume());
+                this.blueprintName = name;
+                this.blueprintSource = BlueprintSource.PALETTE_MULTIBLOCK;
+                this.usePlacementSlot = true;
+                this.pendingUploadBytes = bytes;
+                this.placementSlotUploaded = false;
+                this.mode = Mode.BLUEPRINT;
+                this.transform = HorizontalTransform.IDENTITY;
+                this.smartCopy = false;
+                invalidateTransformCaches();
+                this.stroking = false;
+                this.strokePlanner.clear();
+                rebuildPreviewOrigins(client);
+                uiVersion++;
+            } else if (blueprintSource == BlueprintSource.PALETTE_MULTIBLOCK) {
+                clearBlueprintState();
+                this.mode = Mode.BLOCK;
+                this.stroking = false;
+                this.strokePlanner.clear();
+                rebuildPreviewOrigins(client);
+                uiVersion++;
+            }
+        }
+        ensurePlacementSlotUploaded();
+    }
+
+    private void ensurePlacementSlotUploaded() {
+        if (mode == Mode.BLUEPRINT
+                && usePlacementSlot
+                && !placementSlotUploaded
+                && pendingUploadBytes != null
+                && ClientEditorState.isActive()) {
+            EditorClientNetwork.uploadBlueprint(blueprintName, pendingUploadBytes, true);
+            placementSlotUploaded = true;
+        }
+    }
+
+    private void clearBlueprintState() {
+        loadedBlueprint = null;
+        baseBlueprintVolume = null;
+        blueprintBom = new BomCalculator.Bom(List.of(), 0);
+        blueprintName = "";
+        blueprintSource = BlueprintSource.NONE;
+        usePlacementSlot = false;
+        pendingUploadBytes = null;
+        placementSlotUploaded = false;
+        invalidateTransformCaches();
     }
 
     public HorizontalTransform transform() {
@@ -289,31 +400,51 @@ public final class PlacementTool implements EditorTool {
     }
 
     public void rotateCw90() {
-        transform = transform.rotateCw90();
-        invalidateTransformCaches();
-        refreshConflicts(Minecraft.getInstance());
-        uiVersion++;
+        tryApplyTransform(transform.rotateCw90());
     }
 
     public void rotateCcw90() {
-        transform = transform.rotateCcw90();
-        invalidateTransformCaches();
-        refreshConflicts(Minecraft.getInstance());
-        uiVersion++;
+        tryApplyTransform(transform.rotateCcw90());
     }
 
     public void mirrorX() {
-        transform = transform.mirrorWorldX();
-        invalidateTransformCaches();
-        refreshConflicts(Minecraft.getInstance());
-        uiVersion++;
+        if (mode == Mode.BLUEPRINT && blueprintSource == BlueprintSource.PALETTE_MULTIBLOCK) {
+            warnUnsupportedTransform("多方块机器仅支持旋转 (R)，不支持镜像");
+            return;
+        }
+        tryApplyTransform(transform.mirrorWorldX());
     }
 
     public void mirrorZ() {
-        transform = transform.mirrorWorldZ();
+        if (mode == Mode.BLUEPRINT && blueprintSource == BlueprintSource.PALETTE_MULTIBLOCK) {
+            warnUnsupportedTransform("多方块机器仅支持旋转 (R)，不支持镜像");
+            return;
+        }
+        tryApplyTransform(transform.mirrorWorldZ());
+    }
+
+    private void tryApplyTransform(HorizontalTransform next) {
+        HorizontalTransform previous = transform;
+        transform = next;
         invalidateTransformCaches();
-        refreshConflicts(Minecraft.getInstance());
-        uiVersion++;
+        try {
+            if (mode == Mode.BLUEPRINT && hasBlueprint()) {
+                ensureTransformedBlueprintVolume();
+            }
+            refreshConflicts(Minecraft.getInstance());
+            uiVersion++;
+        } catch (IllegalArgumentException e) {
+            transform = previous;
+            invalidateTransformCaches();
+            warnUnsupportedTransform("当前蓝图不支持该变换: " + e.getMessage());
+        }
+    }
+
+    private static void warnUnsupportedTransform(String msg) {
+        Minecraft client = Minecraft.getInstance();
+        if (client != null && client.player != null) {
+            client.player.sendOverlayMessage(Component.literal(msg));
+        }
     }
 
     private void invalidateTransformCaches() {
@@ -400,17 +531,13 @@ public final class PlacementTool implements EditorTool {
     public void resetSessionState() {
         onDeactivate();
         mode = Mode.BLOCK;
-        loadedBlueprint = null;
-        baseBlueprintVolume = null;
-        blueprintBom = new BomCalculator.Bom(List.of(), 0);
-        blueprintName = "";
-        usePlacementSlot = false;
+        clearBlueprintState();
+        syncedPaletteEntry = null;
         forcePlace = false;
         protectBlueprintAir = false;
         smartCopy = false;
         tilingSpacing = 0;
         transform = HorizontalTransform.IDENTITY;
-        invalidateTransformCaches();
         cachedBlockState = null;
         uiVersion++;
     }
@@ -449,6 +576,7 @@ public final class PlacementTool implements EditorTool {
             client.player.sendOverlayMessage(Component.translatable("message.openworldeditor.edit_busy"));
             return true;
         }
+        syncPaletteMultiblock(client);
         BlockPos target = resolveTargetOrigin(client, mouseX, mouseY);
         if (target == null) {
             return true;
@@ -501,6 +629,7 @@ public final class PlacementTool implements EditorTool {
             updateStrokeFromCursor(client, mouseX, mouseY);
             return;
         }
+        syncPaletteMultiblock(client);
         if (!EditorCameraController.isLooking()
                 && !EditorCameraController.isOrbiting()
                 && !EditorCameraController.isPanning()) {
@@ -581,6 +710,7 @@ public final class PlacementTool implements EditorTool {
                 packedOrigins[i] = BlockPos.asLong(s.ox(), s.oy(), s.oz());
             }
             ClientHistoryManager.markServerRequestStarted();
+            ensurePlacementSlotUploaded();
             EditorClientNetwork.sendPlaceBlueprintStroke(
                     packedOrigins,
                     transform.mirror(),

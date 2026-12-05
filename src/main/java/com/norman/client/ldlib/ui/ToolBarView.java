@@ -788,13 +788,18 @@ public class ToolBarView extends View {
         shownPlacementPalette = paletteKey;
 
         boolean isBlueprint = p.mode() == PlacementTool.Mode.BLUEPRINT && p.hasBlueprint();
+        boolean isMachineBlueprint =
+                isBlueprint && p.blueprintSource() == PlacementTool.BlueprintSource.PALETTE_MULTIBLOCK;
         placementBlueprintControls.setDisplay(isBlueprint);
         if (isBlueprint) {
-            placementCarrierLabel.setText(Component.literal(String.format("蓝图：%s · %d×%d×%d (%d 格) · %s",
+            placementCarrierLabel.setText(Component.literal(String.format(
+                    isMachineBlueprint ? "机器蓝图：%s · %d×%d×%d (%d 格) · %s" : "蓝图：%s · %d×%d×%d (%d 格) · %s",
                     p.blueprintName(),
                     p.currentSizeX(), p.currentSizeY(), p.currentSizeZ(),
                     p.blueprintBom().totalNonAirBlocks(),
                     p.transform().describe())));
+            placementSwitchBlockButton.setDisplay(!isMachineBlueprint);
+            placementSmartCopyButton.setDisplay(!isMachineBlueprint);
             if (!placementSpacingField.isFocused()) {
                 placementSpacingField.setText(String.valueOf(p.tilingSpacing()));
             }
@@ -804,7 +809,9 @@ public class ToolBarView extends View {
                     .baseTexture(AxiomTheme.fill(protectAir ? EMERALD_BASE : AxiomTheme.CELL))
                     .hoverTexture(AxiomTheme.fill(protectAir ? EMERALD_HOVER : AxiomTheme.HEADER))
                     .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
-            placementSmartCopyButton.setText(Component.literal(p.isSmartCopy() ? "智能防刷物：开" : "智能防刷物：关"));
+            if (!isMachineBlueprint) {
+                placementSmartCopyButton.setText(Component.literal(p.isSmartCopy() ? "智能防刷物：开" : "智能防刷物：关"));
+            }
         } else {
             String blockName = com.norman.openworldeditor.engine.world.compat.ModCompatRegistry
                     .formatPaletteLabel(p.effectiveBlockState(), ClientBlockPalette.selectedEntry().compatTag())
