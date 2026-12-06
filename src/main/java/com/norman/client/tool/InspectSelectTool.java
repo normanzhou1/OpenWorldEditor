@@ -25,6 +25,15 @@ public final class InspectSelectTool implements EditorTool {
 
     private BlockPos hoveredBlock;
     private List<BlockPos> hoveredFootprint = List.of();
+    private boolean directEmbeddedGuiMode = true;
+
+    public boolean isDirectEmbeddedGuiMode() {
+        return directEmbeddedGuiMode;
+    }
+
+    public void toggleDirectEmbeddedGuiMode() {
+        directEmbeddedGuiMode = !directEmbeddedGuiMode;
+    }
 
     @Override
     public String id() {
@@ -82,7 +91,11 @@ public final class InspectSelectTool implements EditorTool {
         boolean altDown = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_ALT)
                 || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_ALT);
         if (altDown) {
-            ClientTelemetryManager.openOrFocus(client, hit);
+            if (directEmbeddedGuiMode) {
+                ClientTelemetryManager.requestOpenMachineGui(hit);
+            } else {
+                ClientTelemetryManager.openOrFocus(client, hit);
+            }
             return true;
         }
 

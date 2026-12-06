@@ -82,7 +82,9 @@ public final class EditorKeybinds {
     }
 
     private static void pollFrameMode(Minecraft client) {
-        if (!EditorViewport.isActive() || EditorSession.isTextInputFocused()) {
+        if (!EditorViewport.isActive()
+                || EditorSession.isTextInputFocused()
+                || EmbeddedMachineGuiHost.isHostingActive()) {
             frameModeWasDown = false;
             return;
         }
@@ -96,7 +98,8 @@ public final class EditorKeybinds {
     private static void pollToolHotkeys(Minecraft client) {
         if (!EditorViewport.isActive()
                 || EditorSession.isTextInputFocused()
-                || EditorSession.isModalDialogOpen()) {
+                || EditorSession.isModalDialogOpen()
+                || EmbeddedMachineGuiHost.isHostingActive()) {
             tool1WasDown = false;
             tool2WasDown = false;
             tool3WasDown = false;
@@ -146,7 +149,8 @@ public final class EditorKeybinds {
     private static void pollToolActions(Minecraft client) {
         if (!EditorViewport.isActive()
                 || EditorSession.isTextInputFocused()
-                || EditorSession.isModalDialogOpen()) {
+                || EditorSession.isModalDialogOpen()
+                || EmbeddedMachineGuiHost.isHostingActive()) {
             airToggleWasDown = false;
             datumUpWasDown = false;
             datumDownWasDown = false;
@@ -205,7 +209,8 @@ public final class EditorKeybinds {
     private static void pollSelectionHotkeys(Minecraft client) {
         if (!EditorViewport.isActive()
                 || EditorSession.isTextInputFocused()
-                || EditorSession.isModalDialogOpen()) {
+                || EditorSession.isModalDialogOpen()
+                || EmbeddedMachineGuiHost.isHostingActive()) {
             lockSelectionWasDown = false;
             clearSelectionWasDown = false;
             escapeWasDown = false;
@@ -270,7 +275,8 @@ public final class EditorKeybinds {
     private static void pollEditAndHistoryHotkeys(Minecraft client) {
         if (!EditorViewport.isActive()
                 || EditorSession.isTextInputFocused()
-                || EditorSession.isModalDialogOpen()) {
+                || EditorSession.isModalDialogOpen()
+                || EmbeddedMachineGuiHost.isHostingActive()) {
             eyedropperWasDown = false;
             fillWasDown = false;
             undoWasDown = false;

@@ -1,6 +1,7 @@
 package com.norman.client.viewport;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import com.norman.client.EmbeddedMachineGuiHost;
 import com.norman.client.history.ClientHistoryEntry;
 import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.tool.ClientBlueprintPreview;
@@ -196,7 +197,8 @@ public final class EditorCameraController {
         // isDown() state would freeze at its last value. Read the physical keys directly then. A
         // focused text input means the keys belong to the field, not to the camera.
         boolean screenOpen = client.gui.screen() != null;
-        boolean typing = com.norman.client.ldlib.EditorSession.isTextInputFocused();
+        boolean typing = com.norman.client.ldlib.EditorSession.isTextInputFocused()
+                || (EmbeddedMachineGuiHost.isHostingActive() && !EmbeddedMachineGuiHost.allowsCameraFlight(client));
         boolean placementEraseModifier = !typing
                 && EditorTools.active() == EditorTools.PLACEMENT
                 && (InputConstants.isKeyDown(client.getWindow(), GLFW.GLFW_KEY_LEFT_CONTROL)
@@ -240,7 +242,9 @@ public final class EditorCameraController {
             }
         }
         // Must run after the movement: the player is the chunk-loading anchor (see syncPlayer).
-        syncPlayer(client, camera);
+        if (!EmbeddedMachineGuiHost.isPlayerAnchored()) {
+            syncPlayer(client, camera);
+        }
     }
 
     private static void resetFlightRecording() {

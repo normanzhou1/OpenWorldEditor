@@ -3,9 +3,12 @@
   "package": "com.norman.client.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": [
+    "AbstractContainerScreenAccessor",
     "CameraMixin",
     "GameRendererMixin",
     "GuiGraphicsExtractorMixin",
+    "GuiMixin",
+    "ScreenMixin",
     "SkyRendererMixin"
   ],
   "injectors": {

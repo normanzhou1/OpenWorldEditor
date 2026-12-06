@@ -207,12 +207,23 @@ public class ToolBarView extends View {
         var content = optionsColumn();
         var name = AxiomTheme.label(Component.literal("单方块 / 机器选择 (6)"), 0xFFFFFFFF, 9.0f);
         name.layout(layout -> layout.widthPercent(100));
+        Button modeBtn = smallActionButton(
+                EditorTools.INSPECT_SELECT.isDirectEmbeddedGuiMode()
+                        ? "Alt+左键：直接弹操作浮窗 (方案A)"
+                        : "Alt+左键：先弹遥测小窗 (方案B)");
+        modeBtn.setOnClick(e -> {
+            EditorTools.INSPECT_SELECT.toggleDirectEmbeddedGuiMode();
+            modeBtn.setText(Component.literal(
+                    EditorTools.INSPECT_SELECT.isDirectEmbeddedGuiMode()
+                            ? "Alt+左键：直接弹操作浮窗 (方案A)"
+                            : "Alt+左键：先弹遥测小窗 (方案B)"));
+        });
         content.addChildren(
                 name,
+                modeBtn,
                 hint("左键点击：自动识别单方块或整台多方块机器并框选为当前选区"),
                 hint("框选后可直接 Ctrl+C / Ctrl+X / Ctrl+M / R / F 复制、移动或旋转"),
-                hint("Alt + 左键：打开机器遥测小窗（电量/流体/进度/物品）"),
-                hint("小窗内点「打开完整界面」可临时挂起编辑器进入原生GUI，关闭后自动返回"));
+                hint("Alt + 左键：视口内直接打开机器悬浮操作窗（窗口外可继续旋转/缩放/飞行）"));
         return content;
     }
 

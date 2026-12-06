@@ -8,6 +8,7 @@ import com.lowdragmc.lowdraglib2.gui.ui.elements.Dialog;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.TextArea;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.TextField;
 import com.norman.client.EditorClientNetwork;
+import com.norman.client.EmbeddedMachineGuiHost;
 import com.norman.client.history.ClientHistoryEntry;
 import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.ldlib.ui.HighRiskConfirmDialog;
@@ -179,6 +180,7 @@ public final class EditorSession {
                 HighRiskConfirmDialog.show(ui, req.operationName(), req.state(), onConfirm);
             }
         });
+        ClientTelemetryManager.setOpenMachineGuiHandler(pos -> openMachineGui(client, pos));
         ViewportLog.event("editor: opened {} (right shift closes)", WINDOW_ID);
     }
 
@@ -198,6 +200,7 @@ public final class EditorSession {
         openedLevel = null;
         // The player pose is restored here, before the screen goes away, so the next frame's main
         // camera is already the player again.
+        EmbeddedMachineGuiHost.forceClose(client);
         EditorTools.reset();
         ClientHistoryManager.reset();
         ClientBlueprintPreview.resetSessionState();
@@ -239,6 +242,7 @@ public final class EditorSession {
         EditorWindow closing = window;
         window = null;
         openedLevel = null;
+        EmbeddedMachineGuiHost.forceClose(client);
         EditorTools.reset();
         EditorTools.FOUNDATION.resetWorldState();
         ClientEditorState.reset();
@@ -271,6 +275,10 @@ public final class EditorSession {
      */
     public static void openMachineGui(Minecraft client, BlockPos pos) {
         if (!open || client == null || pos == null || client.level == null || client.player == null) {
+            return;
+        }
+        if (client.gui.screen() instanceof ModularUIScreen editorScreen) {
+            EmbeddedMachineGuiHost.requestOpen(client, editorScreen, pos);
             return;
         }
         savedCameraPose = EditorCameraController.capturePose();
@@ -349,6 +357,7 @@ public final class EditorSession {
                 HighRiskConfirmDialog.show(ui, req.operationName(), req.state(), onConfirm);
             }
         });
+        ClientTelemetryManager.setOpenMachineGuiHandler(pos -> openMachineGui(client, pos));
     }
 
     /**
@@ -356,6 +365,10 @@ public final class EditorSession {
      * or the window closing itself (title-bar X, File menu) and runs the matching cleanup.
      */
     public static void tick(Minecraft client) {
+        EmbeddedMachineGuiHost.tick(client);
+        if (EmbeddedMachineGuiHost.isHostingActive() || EmbeddedMachineGuiHost.isPendingOpen()) {
+            return;
+        }
         if (suspendedForMachineGui) {
             if (client.level == null || client.player == null || client.level != openedLevel) {
                 suspendedForMachineGui = false;
