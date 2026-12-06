@@ -84,7 +84,7 @@ public final class EditorKeybinds {
     private static void pollFrameMode(Minecraft client) {
         if (!EditorViewport.isActive()
                 || EditorSession.isTextInputFocused()
-                || EmbeddedMachineGuiHost.isHostingActive()) {
+                || !EmbeddedMachineGuiHost.allowsEditorHotkeys(client)) {
             frameModeWasDown = false;
             return;
         }
@@ -99,7 +99,7 @@ public final class EditorKeybinds {
         if (!EditorViewport.isActive()
                 || EditorSession.isTextInputFocused()
                 || EditorSession.isModalDialogOpen()
-                || EmbeddedMachineGuiHost.isHostingActive()) {
+                || !EmbeddedMachineGuiHost.allowsEditorHotkeys(client)) {
             tool1WasDown = false;
             tool2WasDown = false;
             tool3WasDown = false;
@@ -150,7 +150,7 @@ public final class EditorKeybinds {
         if (!EditorViewport.isActive()
                 || EditorSession.isTextInputFocused()
                 || EditorSession.isModalDialogOpen()
-                || EmbeddedMachineGuiHost.isHostingActive()) {
+                || !EmbeddedMachineGuiHost.allowsEditorHotkeys(client)) {
             airToggleWasDown = false;
             datumUpWasDown = false;
             datumDownWasDown = false;
@@ -210,38 +210,42 @@ public final class EditorKeybinds {
         if (!EditorViewport.isActive()
                 || EditorSession.isTextInputFocused()
                 || EditorSession.isModalDialogOpen()
-                || EmbeddedMachineGuiHost.isHostingActive()) {
+                || !EmbeddedMachineGuiHost.allowsEditorHotkeys(client)) {
             lockSelectionWasDown = false;
             clearSelectionWasDown = false;
             escapeWasDown = false;
             return;
         }
         var window = client.getWindow();
-        boolean downEsc = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_ESCAPE);
-        if (downEsc && !escapeWasDown) {
-            if (ClientBlockPalette.isEyedropperArmed()) {
-                ClientBlockPalette.disarmEyedropper();
-            } else if (EditorTools.active() == EditorTools.FOUNDATION
-                    && EditorTools.FOUNDATION.isPickingDatumY()) {
-                EditorTools.FOUNDATION.togglePickingDatumY();
-            } else if (ClientBlueprintPreview.isPreviewActive()) {
-                ClientBlueprintPreview.cancel();
-            } else if (EditorTools.active() == EditorTools.PLACEMENT
-                    && (EditorTools.PLACEMENT.isStroking() || EditorTools.PLACEMENT.isEraseStroking())) {
-                EditorTools.PLACEMENT.cancelStroke();
-            } else if (EditorTools.active() == EditorTools.PIPE_ROUTE && EditorTools.PIPE_ROUTE.hasActiveChain()) {
-                EditorTools.PIPE_ROUTE.endChain();
-            } else {
-                boolean hasAnySelection = EditorTools.BOX_SELECT.liveDisplayBox() != null
-                        || EditorTools.BOX_SELECT.isAwaitingSecondCorner()
-                        || ClientSelectionState.current().present()
-                        || !ClientSelectionState.current().note().isEmpty();
-                if (hasAnySelection) {
-                    EditorTools.BOX_SELECT.clearSelection();
+        if (EmbeddedMachineGuiHost.isHostingActive()) {
+            escapeWasDown = false;
+        } else {
+            boolean downEsc = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_ESCAPE);
+            if (downEsc && !escapeWasDown) {
+                if (ClientBlockPalette.isEyedropperArmed()) {
+                    ClientBlockPalette.disarmEyedropper();
+                } else if (EditorTools.active() == EditorTools.FOUNDATION
+                        && EditorTools.FOUNDATION.isPickingDatumY()) {
+                    EditorTools.FOUNDATION.togglePickingDatumY();
+                } else if (ClientBlueprintPreview.isPreviewActive()) {
+                    ClientBlueprintPreview.cancel();
+                } else if (EditorTools.active() == EditorTools.PLACEMENT
+                        && (EditorTools.PLACEMENT.isStroking() || EditorTools.PLACEMENT.isEraseStroking())) {
+                    EditorTools.PLACEMENT.cancelStroke();
+                } else if (EditorTools.active() == EditorTools.PIPE_ROUTE && EditorTools.PIPE_ROUTE.hasActiveChain()) {
+                    EditorTools.PIPE_ROUTE.endChain();
+                } else {
+                    boolean hasAnySelection = EditorTools.BOX_SELECT.liveDisplayBox() != null
+                            || EditorTools.BOX_SELECT.isAwaitingSecondCorner()
+                            || ClientSelectionState.current().present()
+                            || !ClientSelectionState.current().note().isEmpty();
+                    if (hasAnySelection) {
+                        EditorTools.BOX_SELECT.clearSelection();
+                    }
                 }
             }
+            escapeWasDown = downEsc;
         }
-        escapeWasDown = downEsc;
 
         boolean downEnter = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_ENTER)
                 || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_KP_ENTER);
@@ -276,7 +280,7 @@ public final class EditorKeybinds {
         if (!EditorViewport.isActive()
                 || EditorSession.isTextInputFocused()
                 || EditorSession.isModalDialogOpen()
-                || EmbeddedMachineGuiHost.isHostingActive()) {
+                || !EmbeddedMachineGuiHost.allowsEditorHotkeys(client)) {
             eyedropperWasDown = false;
             fillWasDown = false;
             undoWasDown = false;

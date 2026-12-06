@@ -277,6 +277,10 @@ public final class EditorSession {
         if (!open || client == null || pos == null || client.level == null || client.player == null) {
             return;
         }
+        if (EmbeddedMachineGuiHost.isHostingActive()) {
+            EmbeddedMachineGuiHost.requestSwitch(client, pos);
+            return;
+        }
         if (client.gui.screen() instanceof ModularUIScreen editorScreen) {
             EmbeddedMachineGuiHost.requestOpen(client, editorScreen, pos);
             return;
@@ -431,8 +435,8 @@ public final class EditorSession {
      * around behind the dialog. The controller asks this before building its movement input.
      */
     public static boolean isTextInputFocused() {
-        Minecraft client = Minecraft.getInstance();
-        if (!(client.gui.screen() instanceof ModularUIScreen screen)) {
+        ModularUIScreen screen = activeEditorScreen();
+        if (screen == null) {
             return false;
         }
         var ui = screen.getModularUI();
@@ -441,11 +445,8 @@ public final class EditorSession {
     }
 
     private static com.lowdragmc.lowdraglib2.gui.ui.ModularUI activeModularUI() {
-        Minecraft client = Minecraft.getInstance();
-        if (client.gui.screen() instanceof ModularUIScreen screen) {
-            return screen.getModularUI();
-        }
-        return null;
+        ModularUIScreen screen = activeEditorScreen();
+        return screen == null ? null : screen.getModularUI();
     }
 
     /**
@@ -453,8 +454,8 @@ public final class EditorSession {
      * currently displayed on top of the editor workspace.
      */
     public static boolean isModalDialogOpen() {
-        Minecraft client = Minecraft.getInstance();
-        if (!(client.gui.screen() instanceof ModularUIScreen screen)) {
+        ModularUIScreen screen = activeEditorScreen();
+        if (screen == null) {
             return false;
         }
         var ui = screen.getModularUI();
@@ -467,6 +468,17 @@ public final class EditorSession {
             }
         }
         return false;
+    }
+
+    private static ModularUIScreen activeEditorScreen() {
+        Minecraft client = Minecraft.getInstance();
+        if (client.gui.screen() instanceof ModularUIScreen screen) {
+            return screen;
+        }
+        if (EmbeddedMachineGuiHost.preservedEditorScreen() instanceof ModularUIScreen preserved) {
+            return preserved;
+        }
+        return null;
     }
 
     /**

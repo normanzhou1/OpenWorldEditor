@@ -1,11 +1,10 @@
 package com.norman.client;
 
+import com.norman.client.ldlib.EditorSession;
 import com.norman.client.mixin.AbstractContainerScreenAccessor;
 import com.norman.client.mixin.ScreenInvoker;
 import com.norman.client.tool.ClientTelemetryManager;
-import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
-import com.norman.client.viewport.ViewportPicking;
 import com.norman.openworldeditor.engine.core.ui.FloatingWindowBounds;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -59,8 +58,7 @@ public final class EmbeddedMachineGuiHost {
     private static boolean draggingWindow;
     private static double dragOffsetX;
     private static double dragOffsetY;
-    private static boolean viewportOrbiting;
-    private static boolean viewportLooking;
+    private static boolean editorPointerCaptured;
 
     private EmbeddedMachineGuiHost() {
     }
@@ -72,6 +70,9 @@ public final class EmbeddedMachineGuiHost {
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, EmbeddedMachineGuiHost::onMouseDraggedPre);
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, EmbeddedMachineGuiHost::onMouseReleasedPre);
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, EmbeddedMachineGuiHost::onMouseScrolledPre);
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, EmbeddedMachineGuiHost::onKeyPressedPre);
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, EmbeddedMachineGuiHost::onKeyReleasedPre);
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, EmbeddedMachineGuiHost::onCharacterTypedPre);
         NeoForge.EVENT_BUS.addListener(EmbeddedMachineGuiHost::onRenderTooltipPre);
     }
 
@@ -81,6 +82,11 @@ public final class EmbeddedMachineGuiHost {
 
     public static boolean isHostingActive() {
         return hostingActive;
+    }
+
+    @Nullable
+    public static Screen preservedEditorScreen() {
+        return hostingActive ? preservedEditorScreen : null;
     }
 
     public static boolean isPlayerAnchored() {
@@ -145,6 +151,15 @@ public final class EmbeddedMachineGuiHost {
         EditorClientNetwork.sendOpenMachineGui(pos);
     }
 
+    /** Switches an already-open floating machine GUI to another machine block. */
+    public static void requestSwitch(Minecraft client, BlockPos pos) {
+        if (!hostingActive || client == null || client.player == null || pos == null || pos.equals(activeMachinePos)) {
+            return;
+        }
+        pendingSwitchPos = pos.immutable();
+        client.player.closeContainer();
+    }
+
     public static void tick(Minecraft client) {
         if (pendingOpen && !hostingActive && System.nanoTime() - pendingOpenAtNanos > OPEN_TIMEOUT_NANOS) {
             pendingOpen = false;
@@ -155,14 +170,41 @@ public final class EmbeddedMachineGuiHost {
             if (client != null && client.player != null) {
                 client.player.sendOverlayMessage(Component.literal("该方块没有可打开的操作界面"));
             }
+            return;
         }
+        if (hostingActive && preservedEditorScreen != null) {
+            preservedEditorScreen.tick();
+        }
+    }
+
+    /**
+     * True when editor hotkeys (1-6, Q, R, F, G, X, Ctrl+C/X/M/Z/Y/F, etc.) should remain active
+     * because the cursor is outside the floating machine window and no container text box has focus.
+     */
+    public static boolean allowsEditorHotkeys(Minecraft client) {
+        if (!hostingActive) {
+            return true;
+        }
+        if (client == null || !(client.gui.screen() instanceof AbstractContainerScreen<?> acs)) {
+            return false;
+        }
+        if (acs.getFocused() instanceof EditBox box && box.canConsumeInput()) {
+            return false;
+        }
+        var window = client.getWindow();
+        if (window == null) {
+            return false;
+        }
+        double mx = client.mouseHandler.getScaledXPos(window);
+        double my = client.mouseHandler.getScaledYPos(window);
+        return !draggingWindow && !isPointerOverHostedWindow(acs, mx, my);
     }
 
     /**
      * True when WASD / Space / Shift camera flight should remain enabled behind the hosted GUI.
      */
     public static boolean allowsCameraFlight(Minecraft client) {
-        if (!hostingActive || client == null) {
+        if (!hostingActive || client == null || EditorSession.isTextInputFocused()) {
             return false;
         }
         if (client.gui.screen() instanceof AbstractContainerScreen<?> acs) {
@@ -321,28 +363,38 @@ public final class EmbeddedMachineGuiHost {
         windowOffsetX = winLeft - baseLeft;
         windowOffsetY = winTop - baseTop;
 
+        boolean pointerOverWindow = draggingWindow || isPointerOverHostedWindow(acs, mouseX, mouseY);
+        boolean carryingItem = !acs.getMenu().getCarried().isEmpty();
+
         graphics.nextStratum();
-        preservedEditorScreen.extractRenderState(graphics, -1000, -1000, partialTick);
+        preservedEditorScreen.extractRenderState(
+                graphics, pointerOverWindow ? -1000 : mouseX, pointerOverWindow ? -1000 : mouseY, partialTick);
         graphics.nextStratum();
         renderFloatingWindowFrame(acs, graphics, winLeft, winTop, imgW, imgH, mouseX, mouseY);
         graphics.nextStratum();
 
         int localMouseX = mouseX - windowOffsetX;
         int localMouseY = mouseY - windowOffsetY;
+        int containerMouseX = (pointerOverWindow || carryingItem) ? localMouseX : -1000;
+        int containerMouseY = (pointerOverWindow || carryingItem) ? localMouseY : -1000;
         graphics.pose().pushMatrix();
         graphics.pose().translate(windowOffsetX, windowOffsetY);
         try {
-            ((ScreenInvoker) acs).openworldeditor$extractBackground(graphics, localMouseX, localMouseY, partialTick);
+            ((ScreenInvoker) acs).openworldeditor$extractBackground(
+                    graphics, containerMouseX, containerMouseY, partialTick);
             // Intentionally omit ScreenEvent.Render.Background so JEI overlay does not draw over editor UI.
             graphics.nextStratum();
-            acs.extractRenderState(graphics, localMouseX, localMouseY, partialTick);
+            acs.extractRenderState(graphics, containerMouseX, containerMouseY, partialTick);
         } finally {
             graphics.pose().popMatrix();
         }
 
-        renderingHostedTooltip = true;
+        renderingHostedTooltip = pointerOverWindow;
         try {
-            graphics.extractDeferredElements(localMouseX, localMouseY, partialTick);
+            graphics.extractDeferredElements(
+                    pointerOverWindow ? localMouseX : mouseX,
+                    pointerOverWindow ? localMouseY : mouseY,
+                    partialTick);
         } finally {
             renderingHostedTooltip = false;
         }
@@ -484,32 +536,19 @@ public final class EmbeddedMachineGuiHost {
             return;
         }
 
-        if (isInHostedInteractiveArea(acs, acc, winLeft, winTop, imgW, imgH, mx, my)) {
+        if (isPointerOverHostedWindow(acs, mx, my)) {
             return;
         }
 
-        // Outside the floating machine window: route pointer to the 3D editor viewport!
-        Minecraft client = Minecraft.getInstance();
-        if (btn == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
-            EditorCameraController.beginOrbit(client, mx, my);
-            viewportOrbiting = true;
+        if (!acs.getMenu().getCarried().isEmpty() && btn == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            return;
+        }
+
+        // Outside the floating machine window: route pointer to the underlying LDLib2 editor screen!
+        if (preservedEditorScreen != null) {
+            editorPointerCaptured = true;
+            preservedEditorScreen.mouseClicked(event.getMouseButtonEvent(), event.isDoubleClick());
             event.setCanceled(true);
-        } else if (btn == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
-            EditorCameraController.beginLook(client, mx, my);
-            viewportLooking = true;
-            event.setCanceled(true);
-        } else if (btn == GLFW.GLFW_MOUSE_BUTTON_LEFT && acs.getMenu().getCarried().isEmpty()) {
-            var window = client.getWindow();
-            boolean altDown = window != null && (org.lwjgl.glfw.GLFW.glfwGetKey(window.handle(), GLFW.GLFW_KEY_LEFT_ALT) == GLFW.GLFW_PRESS
-                    || org.lwjgl.glfw.GLFW.glfwGetKey(window.handle(), GLFW.GLFW_KEY_RIGHT_ALT) == GLFW.GLFW_PRESS);
-            if (altDown) {
-                BlockPos hit = ViewportPicking.pickBlock(client, mx, my, ViewportPicking.REACH_BLOCKS);
-                if (hit != null && !hit.equals(activeMachinePos) && client.player != null) {
-                    pendingSwitchPos = hit.immutable();
-                    client.player.closeContainer();
-                    event.setCanceled(true);
-                }
-            }
         }
     }
 
@@ -531,6 +570,11 @@ public final class EmbeddedMachineGuiHost {
             savedLeft = clamped[0];
             savedTop = clamped[1];
             event.setCanceled(true);
+            return;
+        }
+        if (editorPointerCaptured && preservedEditorScreen != null) {
+            preservedEditorScreen.mouseDragged(event.getMouseButtonEvent(), event.getDragX(), event.getDragY());
+            event.setCanceled(true);
         }
     }
 
@@ -542,15 +586,11 @@ public final class EmbeddedMachineGuiHost {
         if (draggingWindow && btn == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             draggingWindow = false;
             event.setCanceled(true);
+            return;
         }
-        if (viewportOrbiting && btn == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
-            EditorCameraController.endOrbit();
-            viewportOrbiting = false;
-            event.setCanceled(true);
-        }
-        if (viewportLooking && btn == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
-            EditorCameraController.endLook();
-            viewportLooking = false;
+        if (editorPointerCaptured && preservedEditorScreen != null) {
+            preservedEditorScreen.mouseReleased(event.getMouseButtonEvent());
+            editorPointerCaptured = false;
             event.setCanceled(true);
         }
     }
@@ -559,16 +599,60 @@ public final class EmbeddedMachineGuiHost {
         if (!hostingActive || !(event.getScreen() instanceof AbstractContainerScreen<?> acs)) {
             return;
         }
+        if (isPointerOverHostedWindow(acs, event.getMouseX(), event.getMouseY())) {
+            return;
+        }
+        if (preservedEditorScreen != null) {
+            preservedEditorScreen.mouseScrolled(
+                    event.getMouseX(), event.getMouseY(), event.getScrollDeltaX(), event.getScrollDeltaY());
+            event.setCanceled(true);
+        }
+    }
+
+    private static void onKeyPressedPre(ScreenEvent.KeyPressed.Pre event) {
+        if (hostingActive && preservedEditorScreen != null
+                && (EditorSession.isTextInputFocused() || EditorSession.isModalDialogOpen())) {
+            preservedEditorScreen.keyPressed(event.getKeyEvent());
+            event.setCanceled(true);
+        }
+    }
+
+    private static void onKeyReleasedPre(ScreenEvent.KeyReleased.Pre event) {
+        if (hostingActive && preservedEditorScreen != null
+                && (EditorSession.isTextInputFocused() || EditorSession.isModalDialogOpen())) {
+            preservedEditorScreen.keyReleased(event.getKeyEvent());
+            event.setCanceled(true);
+        }
+    }
+
+    private static void onCharacterTypedPre(ScreenEvent.CharacterTyped.Pre event) {
+        if (hostingActive && preservedEditorScreen != null
+                && (EditorSession.isTextInputFocused() || EditorSession.isModalDialogOpen())) {
+            preservedEditorScreen.charTyped(event.getCharacterEvent());
+            event.setCanceled(true);
+        }
+    }
+
+    /** Routes hover/move to {@link #preservedEditorScreen} when outside the floating machine window. */
+    public static boolean handleMouseMoved(Screen screen, double mouseX, double mouseY) {
+        if (!isHostedContainerScreen(screen) || preservedEditorScreen == null) {
+            return false;
+        }
+        AbstractContainerScreen<?> acs = (AbstractContainerScreen<?>) screen;
+        if (editorPointerCaptured || (!draggingWindow && !isPointerOverHostedWindow(acs, mouseX, mouseY))) {
+            preservedEditorScreen.mouseMoved(mouseX, mouseY);
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean isPointerOverHostedWindow(AbstractContainerScreen<?> acs, double mx, double my) {
         AbstractContainerScreenAccessor acc = (AbstractContainerScreenAccessor) acs;
         int winLeft = acc.openworldeditor$getLeftPos() + windowOffsetX;
         int winTop = acc.openworldeditor$getTopPos() + windowOffsetY;
         int imgW = acc.openworldeditor$getImageWidth();
         int imgH = acc.openworldeditor$getImageHeight();
-        if (isInHostedInteractiveArea(acs, acc, winLeft, winTop, imgW, imgH, event.getMouseX(), event.getMouseY())) {
-            return;
-        }
-        EditorCameraController.dolly(event.getScrollDeltaY());
-        event.setCanceled(true);
+        return isInHostedInteractiveArea(acs, acc, winLeft, winTop, imgW, imgH, mx, my);
     }
 
     private static boolean isInHostedInteractiveArea(
@@ -608,14 +692,7 @@ public final class EmbeddedMachineGuiHost {
     }
 
     private static void endViewportDrags() {
-        if (viewportOrbiting) {
-            EditorCameraController.endOrbit();
-            viewportOrbiting = false;
-        }
-        if (viewportLooking) {
-            EditorCameraController.endLook();
-            viewportLooking = false;
-        }
+        editorPointerCaptured = false;
     }
 
     private static void resetTransientState() {

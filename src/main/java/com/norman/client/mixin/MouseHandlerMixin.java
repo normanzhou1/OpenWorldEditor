@@ -56,6 +56,9 @@ public abstract class MouseHandlerMixin {
                     value = "INVOKE",
                     target = "Lnet/minecraft/client/gui/screens/Screen;mouseMoved(DD)V"))
     private void openworldeditor$translateMouseMoved(Screen screen, double mouseX, double mouseY) {
+        if (EmbeddedMachineGuiHost.handleMouseMoved(screen, mouseX, mouseY)) {
+            return;
+        }
         screen.mouseMoved(
                 EmbeddedMachineGuiHost.translateMouseX(screen, mouseX),
                 EmbeddedMachineGuiHost.translateMouseY(screen, mouseY));
