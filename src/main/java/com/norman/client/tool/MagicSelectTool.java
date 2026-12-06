@@ -119,15 +119,15 @@ public final class MagicSelectTool implements EditorTool {
         }
 
         var window = client.getWindow();
-        boolean shiftDown = window != null && (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_SHIFT)
-                || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_SHIFT));
+        boolean ctrlDown = window != null && (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_CONTROL)
+                || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_CONTROL));
         boolean altDown = window != null && (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_ALT)
                 || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_ALT));
 
         String blockName = ModCompatRegistry.formatPaletteLabel(seedState, null).getString();
         if (altDown) {
             ClientIrregularSelection.removeAll(expanded);
-        } else if (shiftDown) {
+        } else if (ctrlDown) {
             ClientIrregularSelection.addAll(expanded, "魔法选择 · " + blockName);
         } else {
             ClientIrregularSelection.set(expanded, "魔法选择 · " + blockName);

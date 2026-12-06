@@ -234,7 +234,7 @@ public class ToolBarPanel extends UiBox {
                 hint("左键拖动：在视口拉出 2D 框，沿视角生成 3D 视锥并截止在基准平面"),
                 hint("穿墙选中视锥内的机器 / 方块实体 / 管道 / 电线（自动识别多方块整机）"),
                 hint("自动忽略空气、地基与普通建筑方块"),
-                hint("Shift+拖动：加选 · Alt+拖动：减选 · Esc：取消选区"));
+                hint("Ctrl+拖动：加选 · Alt+拖动：减选 · Esc：取消选区"));
         return content;
     }
 
@@ -262,7 +262,7 @@ public class ToolBarPanel extends UiBox {
                 hint("左键点击：选中互相相邻的同种方块（自动忽略空气）"),
                 hint("支持开关控制是否将对角线也视为相邻（6邻接 / 26邻接）"),
                 hint("受水平/垂直范围半径与最大格数限制，防止大范围地形误选"),
-                hint("Shift+点击：加选 · Alt+点击：减选 · Esc：取消选区"));
+                hint("Ctrl+点击：加选 · Alt+点击：减选 · Esc：取消选区"));
         return content;
     }
 

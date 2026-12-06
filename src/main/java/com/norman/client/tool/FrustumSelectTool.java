@@ -186,21 +186,21 @@ public final class FrustumSelectTool implements EditorTool {
         }
 
         var window = client.getWindow();
-        boolean shiftDown = window != null && (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_SHIFT)
-                || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_SHIFT));
+        boolean ctrlDown = window != null && (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_CONTROL)
+                || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_CONTROL));
         boolean altDown = window != null && (InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_ALT)
                 || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_ALT));
 
         if (altDown) {
             ClientIrregularSelection.removeAll(matched);
-        } else if (shiftDown) {
+        } else if (ctrlDown) {
             ClientIrregularSelection.addAll(matched, "视锥框选");
         } else {
             ClientIrregularSelection.set(matched, "视锥框选");
         }
 
         if (client.player != null) {
-            if (matched.isEmpty() && !shiftDown && !altDown) {
+            if (matched.isEmpty() && !ctrlDown && !altDown) {
                 client.player.sendOverlayMessage(Component.literal(
                         "视锥内未找到机器 / 方块实体 / 管道 / 电线（已忽略普通与地基方块）"));
             } else {
