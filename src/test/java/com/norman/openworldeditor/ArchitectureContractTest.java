@@ -46,21 +46,60 @@ class ArchitectureContractTest {
     }
 
     @Test
-    void ldlib2ImportsAreIsolatedToClientLdlibPackage() throws IOException {
-        Path ldlibRoot = MAIN_JAVA.resolve(Path.of("com", "norman", "client", "ldlib")).normalize();
+    void noLdlib2OrTaffyImportsAnywhere() throws IOException {
         List<String> violations = new ArrayList<>();
         for (Path file : javaFilesUnder(MAIN_JAVA)) {
-            if (file.normalize().startsWith(ldlibRoot)) {
-                continue;
-            }
             for (String line : Files.readAllLines(file)) {
                 String trimmed = line.trim();
-                if (trimmed.startsWith("import com.lowdragmc.lowdraglib2.")) {
+                if (trimmed.startsWith("import com.lowdragmc.lowdraglib2.")
+                        || trimmed.startsWith("import dev.vfyjxf.taffy.")) {
                     violations.add(MAIN_JAVA.relativize(file) + ": " + trimmed);
                 }
             }
         }
-        assertTrue(violations.isEmpty(), "LDLib2 imports must stay inside com.norman.client.ldlib: " + violations);
+        assertTrue(violations.isEmpty(), "LDLib2/Taffy imports must not exist anywhere: " + violations);
+    }
+
+    @Test
+    void uiCoreAndWidgetRemainPureJava() throws IOException {
+        Path[] pureRoots = {
+                MAIN_JAVA.resolve(Path.of("com", "norman", "client", "ui", "core")),
+                MAIN_JAVA.resolve(Path.of("com", "norman", "client", "ui", "widget"))
+        };
+        List<String> violations = new ArrayList<>();
+        for (Path root : pureRoots) {
+            for (Path file : javaFilesUnder(root)) {
+                for (String line : Files.readAllLines(file)) {
+                    String trimmed = line.trim();
+                    if (trimmed.startsWith("import net.minecraft.")
+                            || trimmed.startsWith("import net.neoforged.")
+                            || trimmed.startsWith("import org.lwjgl.")) {
+                        violations.add(MAIN_JAVA.relativize(file) + ": " + trimmed);
+                    }
+                }
+            }
+        }
+        assertTrue(violations.isEmpty(), "ui.core and ui.widget must remain pure Java: " + violations);
+    }
+
+    @Test
+    void mc26SpecificUiApisAreIsolatedToMc26Adapter() throws IOException {
+        Path editorRoot = MAIN_JAVA.resolve(Path.of("com", "norman", "client", "ui", "editor"));
+        List<String> forbidden = List.of(
+                "GuiGraphicsExtractor", "GuiElementRenderState", "RenderPipeline",
+                "MouseButtonEvent", "KeyEvent", "CharacterEvent",
+                "PreeditEvent", "IMEPreeditOverlay", "Matrix3x2fStack"
+        );
+        List<String> violations = new ArrayList<>();
+        for (Path file : javaFilesUnder(editorRoot)) {
+            String content = Files.readString(file);
+            for (String token : forbidden) {
+                if (content.contains(token)) {
+                    violations.add(MAIN_JAVA.relativize(file) + ": " + token);
+                }
+            }
+        }
+        assertTrue(violations.isEmpty(), "MC 26.2 specific UI APIs must stay inside ui.mc26: " + violations);
     }
 
     @Test

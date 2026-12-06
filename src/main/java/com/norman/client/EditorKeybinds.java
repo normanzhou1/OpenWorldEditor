@@ -2,7 +2,7 @@ package com.norman.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.norman.client.history.ClientHistoryManager;
-import com.norman.client.ldlib.EditorSession;
+import com.norman.client.ui.mc26.EditorSession;
 import com.norman.client.tool.BoxSelectTool;
 import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.ClientBlueprintPreview;

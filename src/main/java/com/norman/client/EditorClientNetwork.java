@@ -1,7 +1,7 @@
 package com.norman.client;
 
 import com.norman.client.history.ClientHistoryManager;
-import com.norman.client.ldlib.EditorSession;
+import com.norman.client.ui.mc26.EditorSession;
 import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.ClientTelemetryManager;
