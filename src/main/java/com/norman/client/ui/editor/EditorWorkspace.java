@@ -183,6 +183,8 @@ public final class EditorWorkspace {
             menu.addItem("放置工具 (4)", () -> EditorTools.select(EditorTools.PLACEMENT));
             menu.addItem("铺线工具 (5)", () -> EditorTools.select(EditorTools.PIPE_ROUTE));
             menu.addItem("单方块/机器选择工具 (6)", () -> EditorTools.select(EditorTools.INSPECT_SELECT));
+            menu.addItem("框选工具 (7)", () -> EditorTools.select(EditorTools.FRUSTUM_SELECT));
+            menu.addItem("魔法选择工具 (8)", () -> EditorTools.select(EditorTools.MAGIC_SELECT));
         });
         bar.addMenu("帮助", menu ->
                 menu.addDisabled("OpenWorldEditor 26.2 · Native UI"));

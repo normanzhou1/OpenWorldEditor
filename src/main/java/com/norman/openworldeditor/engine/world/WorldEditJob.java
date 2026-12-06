@@ -73,6 +73,7 @@ public final class WorldEditJob {
     private record PasteSpec(
             PalettedVolume<BlockState, CompoundTag> pasteVolume,
             BlockBox clearSourceBox,
+            List<BlockPos> clearSourcePositions,
             boolean pasteAir,
             boolean keepExisting) {
     }
@@ -114,6 +115,8 @@ public final class WorldEditJob {
     private PalettedVolume<BlockState, CompoundTag> sourceBeforeVolume;
     private PalettedVolume<BlockState, CompoundTag> sourceVolume;
     private long[] touchedPositions;
+    private long[] clearSourcePositionsArray;
+    private LongOpenHashSet clearSourcePositionSet;
 
     private final Set<ChunkPos> ticketChunks = new LinkedHashSet<>();
     private final List<BlockPos> writeOrder = new ArrayList<>();
@@ -219,6 +222,21 @@ public final class WorldEditJob {
             boolean keepExisting,
             String summary,
             CompletionListener listener) {
+        return forPasteOrMove(context, level, destOrigin, pasteVolume, clearSourceBox, null,
+                pasteAir, keepExisting, summary, listener);
+    }
+
+    public static WorldEditJob forPasteOrMove(
+            ExecutionContext context,
+            ServerLevel level,
+            BlockPos destOrigin,
+            PalettedVolume<BlockState, CompoundTag> pasteVolume,
+            BlockBox clearSourceBox,
+            List<BlockPos> clearSourcePositions,
+            boolean pasteAir,
+            boolean keepExisting,
+            String summary,
+            CompletionListener listener) {
         BlockBox destRaw = new BlockBox(
                 destOrigin.getX(),
                 destOrigin.getY(),
@@ -233,7 +251,7 @@ public final class WorldEditJob {
                 null,
                 null,
                 null,
-                new PasteSpec(pasteVolume, clearSourceBox, pasteAir, keepExisting),
+                new PasteSpec(pasteVolume, clearSourceBox, clearSourcePositions, pasteAir, keepExisting),
                 null,
                 null,
                 null,
@@ -387,6 +405,68 @@ public final class WorldEditJob {
         return new WorldEditJob(
                 context, level, record.box(), null, null, null, null, null, null,
                 record, undo, record.summary(), listener);
+    }
+
+    /** Captures a sparse irregular subset of {@code rawBox} into a sanitized {@link PalettedVolume}. */
+    public static PalettedVolume<BlockState, CompoundTag> captureSparseSelection(
+            ServerLevel level, BlockBox rawBox, Set<BlockPos> mask, CopyStrategy strategy) {
+        int clampedMinY = Math.max(level.getMinY(), rawBox.minY());
+        int clampedMaxY = Math.min(level.getMaxY(), rawBox.maxY());
+        BlockBox box = new BlockBox(
+                rawBox.minX(), clampedMinY, rawBox.minZ(),
+                rawBox.maxX(), clampedMaxY, rawBox.maxZ());
+        PalettedVolume<BlockState, CompoundTag> volume = PalettedVolume.empty(
+                box.sizeX(), box.sizeY(), box.sizeZ(), Blocks.AIR.defaultBlockState());
+        if (mask == null || mask.isEmpty()) {
+            return volume;
+        }
+        ServerChunkCache chunkSource = level.getChunkSource();
+        var registries = level.registryAccess();
+        Set<ChunkPos> tickets = new LinkedHashSet<>();
+        try {
+            for (BlockPos pos : mask) {
+                if (!box.contains(pos.getX(), pos.getY(), pos.getZ())) {
+                    continue;
+                }
+                ChunkPos cp = new ChunkPos(Math.floorDiv(pos.getX(), 16), Math.floorDiv(pos.getZ(), 16));
+                if (tickets.add(cp)) {
+                    chunkSource.addTicketWithRadius(TicketType.PLAYER_LOADING, cp, 0);
+                }
+            }
+            for (ChunkPos cp : tickets) {
+                if (chunkSource.getChunk(cp.x(), cp.z(), ChunkStatus.FULL, true) == null) {
+                    throw new IllegalStateException("Missing FULL chunk during sparse capture");
+                }
+            }
+            for (BlockPos pos : mask) {
+                if (!box.contains(pos.getX(), pos.getY(), pos.getZ())) {
+                    continue;
+                }
+                LevelChunk chunk = (LevelChunk) chunkSource.getChunk(
+                        Math.floorDiv(pos.getX(), 16), Math.floorDiv(pos.getZ(), 16), ChunkStatus.FULL, true);
+                if (chunk == null) {
+                    continue;
+                }
+                BlockState state = chunk.getBlockState(pos);
+                if (state.isAir()) {
+                    continue;
+                }
+                int lx = pos.getX() - box.minX();
+                int ly = pos.getY() - box.minY();
+                int lz = pos.getZ() - box.minZ();
+                volume.set(lx, ly, lz, state);
+                CompoundTag tag = ModCompatRegistry.captureBlockData(
+                        level, pos, state, chunk, registries, strategy);
+                if (tag != null) {
+                    volume.putBlockEntity(lx, ly, lz, tag);
+                }
+            }
+        } finally {
+            for (ChunkPos cp : tickets) {
+                chunkSource.removeTicketWithRadius(TicketType.PLAYER_LOADING, cp, 0);
+            }
+        }
+        return volume;
     }
 
     /** Captures a region into a sanitized {@link PalettedVolume} using temporary chunk tickets. */
@@ -547,11 +627,30 @@ public final class WorldEditJob {
             }
         }
 
+        long[] rawSrcSparse = replayRecord != null
+                ? replayRecord.clearSourcePositions()
+                : (pasteSpec != null && pasteSpec.clearSourcePositions() != null
+                        && !pasteSpec.clearSourcePositions().isEmpty()
+                        ? collectSparsePositions(pasteSpec.clearSourcePositions(),
+                                clearSourceBox != null ? clearSourceBox.minY() : level.getMinY(),
+                                clearSourceBox != null ? clearSourceBox.maxY() : level.getMaxY())
+                        : null);
+        if (rawSrcSparse != null && rawSrcSparse.length > 0) {
+            this.clearSourcePositionsArray = rawSrcSparse;
+            this.clearSourcePositionSet = new LongOpenHashSet(rawSrcSparse);
+        }
+
         ServerChunkCache chunkSource = level.getChunkSource();
         boolean useSparseReplay = replayRecord != null && replayRecord.touchedPositions() != null;
         if (useSparseReplay) {
             touchedPositions = replayRecord.touchedPositions();
             acquireSparseTicketsAndOrder(chunkSource, touchedPositions, writeOrder);
+            if (clearSourcePositionsArray != null) {
+                acquireSparseTicketsAndOrder(chunkSource, clearSourcePositionsArray, sourceWriteOrder);
+            } else if (clearSourceBox != null) {
+                acquireBoxTickets(chunkSource, clearSourceBox);
+                appendChunkAlignedOrder(clearSourceBox, sourceWriteOrder);
+            }
         } else if (sparseBlockSpec != null) {
             touchedPositions = collectSparsePositions(sparseBlockSpec.positions(), clampedMinY, clampedMaxY);
             acquireSparseTicketsAndOrder(chunkSource, touchedPositions, writeOrder);
@@ -561,11 +660,11 @@ public final class WorldEditJob {
             acquireSparseTicketsAndOrder(chunkSource, touchedPositions, writeOrder);
         } else {
             acquireBoxTickets(chunkSource, box);
-            if (clearSourceBox != null) {
-                acquireBoxTickets(chunkSource, clearSourceBox);
-            }
             appendChunkAlignedOrder(box, writeOrder);
-            if (clearSourceBox != null) {
+            if (clearSourcePositionsArray != null) {
+                acquireSparseTicketsAndOrder(chunkSource, clearSourcePositionsArray, sourceWriteOrder);
+            } else if (clearSourceBox != null) {
+                acquireBoxTickets(chunkSource, clearSourceBox);
                 appendChunkAlignedOrder(clearSourceBox, sourceWriteOrder);
             }
         }
@@ -940,7 +1039,7 @@ public final class WorldEditJob {
                 int wz = box.minZ() + lz;
                 for (int lx = 0; lx < box.sizeX(); lx++) {
                     int wx = box.minX() + lx;
-                    boolean inClearedSource = clearSourceBox != null && clearSourceBox.contains(wx, wy, wz);
+                    boolean inClearedSource = isInClearedSource(wx, wy, wz);
                     BlockState existing = inClearedSource
                             ? Blocks.AIR.defaultBlockState()
                             : beforeVolume.get(lx, ly, lz);
@@ -1056,8 +1155,7 @@ public final class WorldEditJob {
                 throw new IllegalStateException("Injected 2PC test failure at cursor " + cursor);
             }
             BlockPos pos = writeOrder.get(cursor);
-            boolean inClearedSource = clearSourceBox != null
-                    && clearSourceBox.contains(pos.getX(), pos.getY(), pos.getZ());
+            boolean inClearedSource = isInClearedSource(pos.getX(), pos.getY(), pos.getZ());
             if (undo && inClearedSource) {
                 cursor++;
                 if ((cursor & 255) == 0 && System.nanoTime() >= deadlineNanos) {
@@ -1323,7 +1421,7 @@ public final class WorldEditJob {
             for (Direction dir : DIRECTIONS) {
                 BlockPos nb = pos.relative(dir);
                 boolean insideDest = box.contains(nb.getX(), nb.getY(), nb.getZ());
-                boolean insideSrc = clearSourceBox != null && clearSourceBox.contains(nb.getX(), nb.getY(), nb.getZ());
+                boolean insideSrc = isInClearedSource(nb.getX(), nb.getY(), nb.getZ());
                 if (!insideDest && !insideSrc && !level.isOutsideBuildHeight(nb)) {
                     shell.add(nb);
                 }
@@ -1551,13 +1649,21 @@ public final class WorldEditJob {
                     sourceBeforeVolume,
                     resultSummary,
                     bytes,
-                    touchedPositions);
+                    touchedPositions,
+                    clearSourcePositionsArray);
             ServerHistoryStore.put(context.playerId(), record);
         }
         finished = true;
         if (listener != null) {
             listener.onComplete(true, txId, affectedBlocks, bytes, resultSummary);
         }
+    }
+
+    private boolean isInClearedSource(int x, int y, int z) {
+        if (clearSourcePositionSet != null) {
+            return clearSourcePositionSet.contains(BlockPos.asLong(x, y, z));
+        }
+        return clearSourceBox != null && clearSourceBox.contains(x, y, z);
     }
 
     private void rollbackBestEffort() {

@@ -2,6 +2,7 @@ package com.norman.client.viewport;
 
 import com.norman.client.tool.BoxSelectTool;
 import com.norman.client.tool.ClientBlueprintPreview;
+import com.norman.client.tool.ClientIrregularSelection;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.tool.FoundationTool;
 import com.norman.client.tool.InspectSelectTool;
@@ -96,6 +97,8 @@ public final class EditorSelectionRenderer {
                 if (boxTool != null && !locked && boxTool.hasCompletedSelection()) {
                     emitSelectionGizmos(box, boxTool);
                 }
+            } else if (!previewActive && ClientIrregularSelection.isPresent()) {
+                emitIrregularSelection();
             }
             if (!previewActive && boxTool != null && !locked
                     && !boxTool.isDraggingGizmo() && !boxTool.hasCompletedSelection()) {
@@ -129,6 +132,26 @@ public final class EditorSelectionRenderer {
             return null;
         }
         return new BlockBox(sel.minX(), sel.minY(), sel.minZ(), sel.maxX(), sel.maxY(), sel.maxZ());
+    }
+
+    private static void emitIrregularSelection() {
+        BlockBox bounds = ClientIrregularSelection.bounds();
+        if (bounds != null) {
+            AABB boundsAabb = new AABB(
+                    bounds.minX(), bounds.minY(), bounds.minZ(),
+                    bounds.maxX() + 1.0, bounds.maxY() + 1.0, bounds.maxZ() + 1.0)
+                    .inflate(0.006);
+            Gizmos.cuboid(boundsAabb, GizmoStyle.stroke(0x667CC8FF, 1.5f));
+        }
+        var exposed = ClientIrregularSelection.exposedBlocks();
+        int maxRender = 1024;
+        int step = exposed.size() > maxRender ? Math.max(1, exposed.size() / maxRender) : 1;
+        for (int i = 0; i < exposed.size(); i += step) {
+            BlockPos p = exposed.get(i);
+            AABB cell = new AABB(p.getX(), p.getY(), p.getZ(), p.getX() + 1.0, p.getY() + 1.0, p.getZ() + 1.0)
+                    .inflate(0.003);
+            Gizmos.cuboid(cell, GizmoStyle.strokeAndFill(0xDD6CE5FF, 1.8f, 0x2E5BC8FF));
+        }
     }
 
     private static void emitSelectionBox(BlockBox box, boolean locked) {

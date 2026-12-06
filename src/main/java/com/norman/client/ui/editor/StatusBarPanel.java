@@ -3,6 +3,7 @@ package com.norman.client.ui.editor;
 import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.ClientBlueprintPreview;
+import com.norman.client.tool.ClientIrregularSelection;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.tool.PlacementTool;
 import com.norman.client.ui.core.UiAlign;
@@ -130,8 +131,20 @@ public class StatusBarPanel extends UiBox {
                                 ? " · 预览 " + Math.max(0, r.previewPlan().cells().size() - 1) + " 格" : "")
                         : " · 未设起点";
                 sb.append("    ·    ").append(snap).append(" · ").append(r.bendOrder().displayName()).append(chain);
+            } else if (EditorTools.active() == EditorTools.FRUSTUM_SELECT) {
+                if (EditorTools.FOUNDATION.isGridVisible()) {
+                    sb.append("    ·    基准平面 Y=").append(EditorTools.FOUNDATION.datumY());
+                } else {
+                    sb.append("    ·    请先开启基准平面");
+                }
+            } else if (EditorTools.active() == EditorTools.MAGIC_SELECT) {
+                var m = EditorTools.MAGIC_SELECT;
+                sb.append("    ·    ").append(m.includeDiagonals() ? "26邻接(含对角)" : "6邻接")
+                        .append(" · 半径").append(m.maxHorizontalRadius()).append("格");
             }
-            if (EditorTools.BOX_SELECT.isSelectionLocked()) {
+            if (ClientIrregularSelection.isPresent()) {
+                sb.append("    ·    已选 ").append(ClientIrregularSelection.size()).append(" 格(不规则)");
+            } else if (EditorTools.BOX_SELECT.isSelectionLocked()) {
                 sb.append("    ·    选区已固定 (Enter解锁 / Esc取消)");
             }
         }

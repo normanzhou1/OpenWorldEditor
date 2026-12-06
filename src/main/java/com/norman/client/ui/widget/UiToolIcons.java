@@ -89,4 +89,35 @@ public final class UiToolIcons {
         c.fillTriangle(x0, y0, x0 + s * 0.35f, y0 + s * 0.70f, x0 + s * 0.78f, y0 + s * 0.62f, FG);
         c.drawLine(x0 + s * 0.32f, y0 + s * 0.68f, x0 + s * 0.52f, y0 + s * 0.96f, 1.6f, ACCENT);
     }
+
+    /** Tool 7: Screen-space frustum marquee selection box. */
+    public static void drawFrustumSelect(UiCanvas c, UiRect b) {
+        float pad = Math.min(b.width(), b.height()) * 0.20f;
+        float x0 = b.x() + pad;
+        float y0 = b.y() + pad;
+        float x1 = b.right() - pad;
+        float y1 = b.bottom() - pad;
+        c.fillRect(x0, y0, x1, y1, 0x337CB8FF);
+        c.drawLine(x0, y0, x0 + 4.0f, y0, 1.3f, ACCENT);
+        c.drawLine(x1 - 4.0f, y0, x1, y0, 1.3f, ACCENT);
+        c.drawLine(x0, y1, x0 + 4.0f, y1, 1.3f, ACCENT);
+        c.drawLine(x1 - 4.0f, y1, x1, y1, 1.3f, ACCENT);
+        c.drawLine(x0, y0, x0, y0 + 4.0f, 1.3f, ACCENT);
+        c.drawLine(x0, y1 - 4.0f, x0, y1, 1.3f, ACCENT);
+        c.drawLine(x1, y0, x1, y0 + 4.0f, 1.3f, ACCENT);
+        c.drawLine(x1, y1 - 4.0f, x1, y1, 1.3f, ACCENT);
+    }
+
+    /** Tool 8: Magic wand flood-fill selector. */
+    public static void drawMagicSelect(UiCanvas c, UiRect b) {
+        float x0 = b.x() + b.width() * 0.24f;
+        float y0 = b.y() + b.height() * 0.76f;
+        float x1 = b.x() + b.width() * 0.68f;
+        float y1 = b.y() + b.height() * 0.32f;
+        c.drawLine(x0, y0, x1, y1, 2.0f, FG);
+        c.fillRect(x1 - 1.5f, y1 - 1.5f, x1 + 2.0f, y1 + 2.0f, ACCENT);
+        c.drawLine(x1, y1 - 5.0f, x1, y1 - 2.0f, 1.2f, ACCENT);
+        c.drawLine(x1 + 2.5f, y1, x1 + 5.0f, y1, 1.2f, ACCENT);
+        c.drawLine(x1 - 4.5f, y1 - 3.5f, x1 - 2.5f, y1 - 1.5f, 1.2f, ACCENT);
+    }
 }

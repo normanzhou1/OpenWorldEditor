@@ -103,12 +103,29 @@ public final class EditTaskScheduler {
             boolean keepExisting,
             String summary,
             WorldEditJob.CompletionListener listener) {
+        enqueuePasteOrMove(context, level, destOrigin, pasteVolume, clearSourceBox, null,
+                pasteAir, keepExisting, summary, listener);
+    }
+
+    /** Enqueues a 2PC blueprint paste or atomic move transaction with optional sparse move source. */
+    public static void enqueuePasteOrMove(
+            ExecutionContext context,
+            ServerLevel level,
+            BlockPos destOrigin,
+            PalettedVolume<BlockState, CompoundTag> pasteVolume,
+            BlockBox clearSourceBox,
+            List<BlockPos> clearSourcePositions,
+            boolean pasteAir,
+            boolean keepExisting,
+            String summary,
+            WorldEditJob.CompletionListener listener) {
         WorldEditJob job = WorldEditJob.forPasteOrMove(
                 context,
                 level,
                 destOrigin,
                 pasteVolume,
                 clearSourceBox,
+                clearSourcePositions,
                 pasteAir,
                 keepExisting,
                 summary,

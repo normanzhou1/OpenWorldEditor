@@ -1,6 +1,7 @@
 package com.norman.client.ui.editor;
 
 import com.norman.client.tool.ClientBlueprintPreview;
+import com.norman.client.tool.ClientIrregularSelection;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.ui.core.UiAlign;
 import com.norman.client.ui.core.UiDirection;
@@ -41,7 +42,8 @@ public final class BlueprintModal {
         Minecraft client = Minecraft.getInstance();
         boolean savePreview = ClientBlueprintPreview.isPreviewActive();
         BlockBox activeSel = !savePreview ? EditorTools.BOX_SELECT.liveDisplayBox() : null;
-        boolean saveSelection = !savePreview && activeSel != null;
+        boolean saveIrregular = !savePreview && activeSel == null && ClientIrregularSelection.isPresent();
+        boolean saveSelection = !savePreview && (activeSel != null || saveIrregular);
         boolean saveClipboard = !savePreview && !saveSelection && ClientBlueprintPreview.hasClipboard();
         if (!savePreview && !saveSelection && !saveClipboard) {
             if (client.player != null) {
@@ -61,6 +63,11 @@ public final class BlueprintModal {
                     ClientBlueprintPreview.currentSizeZ(),
                     ClientBlueprintPreview.clipboardBom().totalNonAirBlocks());
             defaultName = ClientBlueprintPreview.clipboardName();
+        } else if (saveIrregular) {
+            BlockBox ib = ClientIrregularSelection.bounds();
+            infoText = String.format("来源：不规则选区 %d 格 · 外接 %d×%d×%d",
+                    ClientIrregularSelection.size(), ib.sizeX(), ib.sizeY(), ib.sizeZ());
+            defaultName = String.format("不规则选区 %d格", ClientIrregularSelection.size());
         } else if (saveSelection) {
             infoText = String.format("来源：当前选区 %d×%d×%d（将从服务端导出最新选区结构）",
                     activeSel.sizeX(), activeSel.sizeY(), activeSel.sizeZ());

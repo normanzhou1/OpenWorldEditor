@@ -20,7 +20,8 @@ public record BlockEditRecord(
         PalettedVolume<BlockState, CompoundTag> sourceBeforeVolume,
         String summary,
         long approxBytes,
-        long[] touchedPositions) {
+        long[] touchedPositions,
+        long[] clearSourcePositions) {
 
     public BlockEditRecord(
             long txId,
@@ -30,7 +31,7 @@ public record BlockEditRecord(
             PalettedVolume<BlockState, CompoundTag> afterVolume,
             String summary,
             long approxBytes) {
-        this(txId, dimension, box, beforeVolume, afterVolume, null, null, summary, approxBytes, null);
+        this(txId, dimension, box, beforeVolume, afterVolume, null, null, summary, approxBytes, null, null);
     }
 
     public BlockEditRecord(
@@ -44,7 +45,22 @@ public record BlockEditRecord(
             String summary,
             long approxBytes) {
         this(txId, dimension, box, beforeVolume, afterVolume, clearSourceBox, sourceBeforeVolume,
-                summary, approxBytes, null);
+                summary, approxBytes, null, null);
+    }
+
+    public BlockEditRecord(
+            long txId,
+            String dimension,
+            BlockBox box,
+            PalettedVolume<BlockState, CompoundTag> beforeVolume,
+            PalettedVolume<BlockState, CompoundTag> afterVolume,
+            BlockBox clearSourceBox,
+            PalettedVolume<BlockState, CompoundTag> sourceBeforeVolume,
+            String summary,
+            long approxBytes,
+            long[] touchedPositions) {
+        this(txId, dimension, box, beforeVolume, afterVolume, clearSourceBox, sourceBeforeVolume,
+                summary, approxBytes, touchedPositions, null);
     }
 
     /** Estimates heap usage (bytes) for bounded memory eviction. */

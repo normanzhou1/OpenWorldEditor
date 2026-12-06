@@ -4,6 +4,7 @@ import com.norman.client.history.ClientHistoryEntry;
 import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.ClientBlueprintPreview;
+import com.norman.client.tool.ClientIrregularSelection;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.ui.core.UiAlign;
 import com.norman.client.ui.core.UiDirection;
@@ -98,6 +99,7 @@ public class CameraInspectorPanel extends UiBox {
     private int shownPaletteVersion = -1;
     private int shownHistoryVersion = -1;
     private int shownBlueprintVersion = -1;
+    private int shownIrregularVersion = -1;
     private int ticks;
 
     public CameraInspectorPanel() {
@@ -351,6 +353,7 @@ public class CameraInspectorPanel extends UiBox {
                 }),
                 configureActionButton(clearSelectionButton, "取消 (Esc)", () -> {
                     EditorTools.BOX_SELECT.clearSelection();
+                    ClientIrregularSelection.clear();
                     syncSelection(true);
                 }));
 
@@ -436,6 +439,29 @@ public class CameraInspectorPanel extends UiBox {
     }
 
     private void syncSelection(boolean force) {
+        if (ClientIrregularSelection.isPresent()) {
+            int iv = ClientIrregularSelection.version();
+            if (!force && iv == shownIrregularVersion) {
+                return;
+            }
+            shownIrregularVersion = iv;
+            shownDragBox = null;
+            shownSelection = null;
+            BlockBox b = ClientIrregularSelection.bounds();
+            selectionSummary.setText(String.format("不规则选区 · %d 格", ClientIrregularSelection.size()));
+            selectionSummary.setColor(0xFF6CE5FF);
+            selectionCoords.setVisible(true);
+            selectionCoords.setText(String.format("外接 (%d,%d,%d)→(%d,%d,%d)",
+                    b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ()));
+            selectionActions.setVisible(true);
+            lockSelectionButton.setVisible(false);
+            selectionHint.setVisible(true);
+            selectionHint.setColor(AxiomPalette.TEXT_MUTED);
+            selectionHint.setText(ClientIrregularSelection.sourceLabel() + " · Ctrl+C/X/M/F 或 Del清空");
+            return;
+        }
+        shownIrregularVersion = -1;
+        lockSelectionButton.setVisible(true);
         boolean locked = EditorTools.BOX_SELECT.isSelectionLocked();
         if (EditorTools.BOX_SELECT.hasPendingLocalBox()) {
             BlockBox dragBox = EditorTools.BOX_SELECT.liveDisplayBox();

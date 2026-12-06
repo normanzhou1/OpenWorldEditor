@@ -366,7 +366,10 @@ public final class ClientBlueprintPreview {
         }
         pendingPostCaptureAction = action == null ? PostCaptureAction.NONE : action;
         pendingCaptureMode = ClipboardCapturePayload.Mode.MOVE;
-        EditorClientNetwork.sendClipboardCapture(ClipboardCapturePayload.Mode.MOVE, smartCopy);
+        long[] sparse = ClientIrregularSelection.isPresent()
+                ? ClientIrregularSelection.toPackedArray()
+                : new long[0];
+        EditorClientNetwork.sendClipboardCapture(ClipboardCapturePayload.Mode.MOVE, smartCopy, sparse);
     }
 
     /** Exports the active selection directly to {@code .indbp} without overwriting the clipboard. */
@@ -386,7 +389,10 @@ public final class ClientBlueprintPreview {
         lastSaveFormat = effective;
         pendingExportFormat = effective;
         pendingExportName = (name == null || name.isBlank()) ? "选区蓝图" : name.trim();
-        EditorClientNetwork.sendClipboardCapture(ClipboardCapturePayload.Mode.EXPORT_SELECTION, smartCopy);
+        long[] sparse = ClientIrregularSelection.isPresent()
+                ? ClientIrregularSelection.toPackedArray()
+                : new long[0];
+        EditorClientNetwork.sendClipboardCapture(ClipboardCapturePayload.Mode.EXPORT_SELECTION, smartCopy, sparse);
         return true;
     }
 
@@ -401,7 +407,10 @@ public final class ClientBlueprintPreview {
             ClientHistoryManager.markServerRequestStarted();
         }
         pendingCaptureMode = mode;
-        EditorClientNetwork.sendClipboardCapture(mode, smartCopy);
+        long[] sparse = ClientIrregularSelection.isPresent()
+                ? ClientIrregularSelection.toPackedArray()
+                : new long[0];
+        EditorClientNetwork.sendClipboardCapture(mode, smartCopy, sparse);
     }
 
     /** Handles chunked {@code .indbp} sync sent from the server after copy/cut/move/export. */
@@ -447,6 +456,7 @@ public final class ClientBlueprintPreview {
             installClipboard(bp, live, payload.name(),
                     payload.originX(), payload.originY(), payload.originZ(), payload.moveMode());
             EditorTools.BOX_SELECT.clearSelection();
+            ClientIrregularSelection.clear();
             if (payload.moveMode()) {
                 if (pendingPostCaptureAction != PostCaptureAction.NONE) {
                     stage = PlacementStage.FINE_TUNE;
@@ -1153,7 +1163,9 @@ public final class ClientBlueprintPreview {
     }
 
     private static boolean hasSelection() {
-        return EditorTools.BOX_SELECT.liveDisplayBox() != null || ClientSelectionState.current().present();
+        return EditorTools.BOX_SELECT.liveDisplayBox() != null
+                || ClientSelectionState.current().present()
+                || ClientIrregularSelection.isPresent();
     }
 
     private static void showBusyMessage(Minecraft client) {

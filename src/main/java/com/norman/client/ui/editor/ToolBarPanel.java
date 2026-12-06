@@ -44,6 +44,8 @@ public class ToolBarPanel extends UiBox {
     private final UiButton placementButton = toolButton(UiToolIcons::drawPlacement, "放置工具 (4)", EditorTools.PLACEMENT);
     private final UiButton pipeRouteButton = toolButton(UiToolIcons::drawPipeRoute, "铺线工具 (5)", EditorTools.PIPE_ROUTE);
     private final UiButton inspectSelectButton = toolButton(UiToolIcons::drawInspectSelect, "单方块/机器选择 (6)", EditorTools.INSPECT_SELECT);
+    private final UiButton frustumSelectButton = toolButton(UiToolIcons::drawFrustumSelect, "框选工具 (7)", EditorTools.FRUSTUM_SELECT);
+    private final UiButton magicSelectButton = toolButton(UiToolIcons::drawMagicSelect, "魔法选择 (8)", EditorTools.MAGIC_SELECT);
 
     private final UiLabel airModeLabel = new UiLabel("", AxiomPalette.TEXT, AxiomPalette.SCALE_BODY).setWrap(true);
     private final UiButton airModeButton = smallActionButton("切换浮空选点 (X)");
@@ -96,6 +98,13 @@ public class ToolBarPanel extends UiBox {
     private final UiBox placementOptions;
     private final UiBox pipeRouteOptions;
     private final UiBox inspectSelectOptions;
+    private final UiBox frustumSelectOptions;
+    private final UiBox magicSelectOptions;
+    private final UiButton frustumGridToggleBtn = smallActionButton("开启基准平面");
+    private final UiLabel frustumGridStatusLabel = new UiLabel("", AxiomPalette.TEXT_MUTED, AxiomPalette.SCALE_SMALL).setWrap(true);
+    private final UiButton magicDiagonalsBtn = smallActionButton("对角相邻：关 (6邻接)");
+    private final UiButton magicRadiusBtn = smallActionButton("范围半径：32 格");
+    private final UiButton magicLimitBtn = smallActionButton("最大格数：4096");
 
     private EditorTool shownTool;
     private boolean shownAirMode;
@@ -128,6 +137,8 @@ public class ToolBarPanel extends UiBox {
         this.placementOptions = buildPlacementOptions();
         this.pipeRouteOptions = buildPipeRouteOptions();
         this.inspectSelectOptions = buildInspectSelectOptions();
+        this.frustumSelectOptions = buildFrustumSelectOptions();
+        this.magicSelectOptions = buildMagicSelectOptions();
 
         UiScrollView scroller = new UiScrollView();
         scroller.setWidthPercent(100);
@@ -166,6 +177,10 @@ public class ToolBarPanel extends UiBox {
                     rowBox.add(pipeRouteButton);
                 } else if (row == 1 && col == 1) {
                     rowBox.add(inspectSelectButton);
+                } else if (row == 1 && col == 2) {
+                    rowBox.add(frustumSelectButton);
+                } else if (row == 1 && col == 3) {
+                    rowBox.add(magicSelectButton);
                 } else {
                     rowBox.add(emptyCell());
                 }
@@ -198,8 +213,57 @@ public class ToolBarPanel extends UiBox {
     private UiBox toolOptionsContainer() {
         UiBox container = UiBox.column();
         container.setWidthPercent(100);
-        container.addAll(cameraOptions, boxSelectOptions, foundationOptions, placementOptions, pipeRouteOptions, inspectSelectOptions);
+        container.addAll(cameraOptions, boxSelectOptions, foundationOptions, placementOptions,
+                pipeRouteOptions, inspectSelectOptions, frustumSelectOptions, magicSelectOptions);
         return container;
+    }
+
+    private UiBox buildFrustumSelectOptions() {
+        UiBox content = optionsColumn();
+        UiLabel name = new UiLabel("框选工具 (7)", 0xFF7CC8FF, AxiomPalette.SCALE_BODY);
+        name.setWidthPercent(100);
+        frustumGridStatusLabel.setWidthPercent(100);
+        frustumGridToggleBtn.setOnClick(() -> {
+            EditorTools.FOUNDATION.toggleGridVisible(Minecraft.getInstance());
+            syncFrustumOptions();
+        });
+        content.addAll(
+                name,
+                frustumGridStatusLabel,
+                frustumGridToggleBtn,
+                hint("左键拖动：在视口拉出 2D 框，沿视角生成 3D 视锥并截止在基准平面"),
+                hint("穿墙选中视锥内的机器 / 方块实体 / 管道 / 电线（自动识别多方块整机）"),
+                hint("自动忽略空气、地基与普通建筑方块"),
+                hint("Shift+拖动：加选 · Alt+拖动：减选 · Esc：取消选区"));
+        return content;
+    }
+
+    private UiBox buildMagicSelectOptions() {
+        UiBox content = optionsColumn();
+        UiLabel name = new UiLabel("魔法选择 (8)", 0xFF7CC8FF, AxiomPalette.SCALE_BODY);
+        name.setWidthPercent(100);
+        magicDiagonalsBtn.setOnClick(() -> {
+            EditorTools.MAGIC_SELECT.toggleIncludeDiagonals();
+            syncMagicOptions();
+        });
+        magicRadiusBtn.setOnClick(() -> {
+            EditorTools.MAGIC_SELECT.cycleRadius();
+            syncMagicOptions();
+        });
+        magicLimitBtn.setOnClick(() -> {
+            EditorTools.MAGIC_SELECT.cycleMaxBlocks();
+            syncMagicOptions();
+        });
+        content.addAll(
+                name,
+                magicDiagonalsBtn,
+                magicRadiusBtn,
+                magicLimitBtn,
+                hint("左键点击：选中互相相邻的同种方块（自动忽略空气）"),
+                hint("支持开关控制是否将对角线也视为相邻（6邻接 / 26邻接）"),
+                hint("受水平/垂直范围半径与最大格数限制，防止大范围地形误选"),
+                hint("Shift+点击：加选 · Alt+点击：减选 · Esc：取消选区"));
+        return content;
     }
 
     private static UiBox buildInspectSelectOptions() {
@@ -670,12 +734,16 @@ public class ToolBarPanel extends UiBox {
             styleToolButton(placementButton, active == EditorTools.PLACEMENT);
             styleToolButton(pipeRouteButton, active == EditorTools.PIPE_ROUTE);
             styleToolButton(inspectSelectButton, active == EditorTools.INSPECT_SELECT);
+            styleToolButton(frustumSelectButton, active == EditorTools.FRUSTUM_SELECT);
+            styleToolButton(magicSelectButton, active == EditorTools.MAGIC_SELECT);
             cameraOptions.setVisible(active == EditorTools.CAMERA_MOVE);
             boxSelectOptions.setVisible(active == EditorTools.BOX_SELECT);
             foundationOptions.setVisible(active == EditorTools.FOUNDATION);
             placementOptions.setVisible(active == EditorTools.PLACEMENT);
             pipeRouteOptions.setVisible(active == EditorTools.PIPE_ROUTE);
             inspectSelectOptions.setVisible(active == EditorTools.INSPECT_SELECT);
+            frustumSelectOptions.setVisible(active == EditorTools.FRUSTUM_SELECT);
+            magicSelectOptions.setVisible(active == EditorTools.MAGIC_SELECT);
         }
         if (active == EditorTools.BOX_SELECT) {
             syncAirMode(force);
@@ -686,7 +754,35 @@ public class ToolBarPanel extends UiBox {
             syncPlacementOptions(force);
         } else if (active == EditorTools.PIPE_ROUTE) {
             syncPipeRouteOptions(force);
+        } else if (active == EditorTools.FRUSTUM_SELECT) {
+            syncFrustumOptions();
+        } else if (active == EditorTools.MAGIC_SELECT) {
+            syncMagicOptions();
         }
+    }
+
+    private void syncFrustumOptions() {
+        boolean gridOn = EditorTools.FOUNDATION.isGridVisible();
+        frustumGridStatusLabel.setText(gridOn
+                ? "基准平面：已开启 (Y=" + EditorTools.FOUNDATION.datumY() + ") · 可直接框选"
+                : "基准平面：未开启（必须先开启基准平面才能截断视锥）");
+        frustumGridStatusLabel.setColor(gridOn ? 0xFF5CFFAE : AxiomPalette.WARNING);
+        frustumGridToggleBtn.setText(gridOn ? "关闭基准平面" : "开启基准平面");
+        frustumGridToggleBtn.setColors(
+                gridOn ? EMERALD_BASE : AxiomPalette.CELL,
+                gridOn ? EMERALD_HOVER : AxiomPalette.HEADER,
+                AxiomPalette.PANEL);
+    }
+
+    private void syncMagicOptions() {
+        boolean diag = EditorTools.MAGIC_SELECT.includeDiagonals();
+        magicDiagonalsBtn.setText(diag ? "对角相邻：开 (26邻接)" : "对角相邻：关 (6邻接)");
+        magicDiagonalsBtn.setColors(
+                diag ? EMERALD_BASE : AxiomPalette.CELL,
+                diag ? EMERALD_HOVER : AxiomPalette.HEADER,
+                AxiomPalette.PANEL);
+        magicRadiusBtn.setText("范围半径：" + EditorTools.MAGIC_SELECT.maxHorizontalRadius() + " 格");
+        magicLimitBtn.setText("最大格数：" + EditorTools.MAGIC_SELECT.maxBlocks());
     }
 
     private void syncSelectionCoords(boolean force) {

@@ -659,19 +659,6 @@ public final class NeoForgeNetwork {
                     0L, false, false, 0, 0L, "Editor session or permission invalid"));
             return;
         }
-        BlockBox box = session.selection().box().orElse(null);
-        if (box == null) {
-            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
-                    0L, false, false, 0, 0L, "请先框定两点选区再执行复制/剪切/移动"));
-            return;
-        }
-        Optional<String> refusal = SelectionLimits.DEFAULT.validate(box);
-        if (refusal.isPresent()) {
-            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
-                    0L, false, false, 0, 0L, refusal.get()));
-            return;
-        }
-
         ServerEditorSessions.touch(player.getUUID(), server.getTickCount());
         boolean exportOnly = payload.mode() == ClipboardCapturePayload.Mode.EXPORT_SELECTION;
         boolean moveMode = payload.mode() == ClipboardCapturePayload.Mode.MOVE;
@@ -685,12 +672,66 @@ public final class NeoForgeNetwork {
                 : CopyStrategy.SMART_COPY;
 
         ServerLevel level = player.level();
-        PalettedVolume<BlockState, CompoundTag> captured = WorldEditJob.captureSelection(level, box, storeStrategy);
-        String name = String.format("选区 %d×%d×%d", box.sizeX(), box.sizeY(), box.sizeZ());
+        long[] sparseRaw = payload.sparsePositions();
+        boolean isSparse = sparseRaw != null && sparseRaw.length > 0;
+        BlockBox box;
+        List<BlockPos> sparseList = null;
+        PalettedVolume<BlockState, CompoundTag> captured;
+        if (isSparse) {
+            java.util.Set<BlockPos> mask = new java.util.LinkedHashSet<>(sparseRaw.length);
+            int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+            int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+            for (long packed : sparseRaw) {
+                BlockPos p = BlockPos.of(packed);
+                if (mask.add(p)) {
+                    minX = Math.min(minX, p.getX());
+                    minY = Math.min(minY, p.getY());
+                    minZ = Math.min(minZ, p.getZ());
+                    maxX = Math.max(maxX, p.getX());
+                    maxY = Math.max(maxY, p.getY());
+                    maxZ = Math.max(maxZ, p.getZ());
+                }
+            }
+            if (mask.isEmpty()) {
+                PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                        0L, false, false, 0, 0L, "不规则选区为空"));
+                return;
+            }
+            box = new BlockBox(minX, minY, minZ, maxX, maxY, maxZ);
+            if (box.volume() <= SelectionLimits.DEFAULT.maxBlocks()) {
+                Optional<String> refusal = SelectionLimits.DEFAULT.validate(box);
+                if (refusal.isPresent()) {
+                    PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                            0L, false, false, 0, 0L, refusal.get()));
+                    return;
+                }
+            }
+            sparseList = List.copyOf(mask);
+            captured = WorldEditJob.captureSparseSelection(level, box, mask, storeStrategy);
+        } else {
+            box = session.selection().box().orElse(null);
+            if (box == null) {
+                PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                        0L, false, false, 0, 0L, "请先框定两点选区再执行复制/剪切/移动"));
+                return;
+            }
+            Optional<String> refusal = SelectionLimits.DEFAULT.validate(box);
+            if (refusal.isPresent()) {
+                PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                        0L, false, false, 0, 0L, refusal.get()));
+                return;
+            }
+            captured = WorldEditJob.captureSelection(level, box, storeStrategy);
+        }
+
+        String name = isSparse
+                ? String.format("不规则选区 (%d 格)", sparseList.size())
+                : String.format("选区 %d×%d×%d", box.sizeX(), box.sizeY(), box.sizeZ());
         if (!exportOnly) {
             BlockBox sourceBox = moveMode ? box : null;
+            List<BlockPos> sourcePositions = moveMode ? sparseList : null;
             ServerClipboardStore.put(player.getUUID(), new ServerClipboardStore.ClipboardEntry(
-                    captured, sourceBox, session.dimension(), name, syncStrategy, cutMode));
+                    captured, sourceBox, session.dimension(), name, syncStrategy, cutMode, sourcePositions));
         }
 
         PalettedVolume<BlockState, CompoundTag> blueprintVolume = syncStrategy == storeStrategy
@@ -710,12 +751,22 @@ public final class NeoForgeNetwork {
         }
 
         if (payload.mode() == ClipboardCapturePayload.Mode.CUT) {
-            String summary = String.format("剪切 %d×%d×%d", box.sizeX(), box.sizeY(), box.sizeZ());
+            String summary = isSparse
+                    ? String.format("剪切不规则选区 %d 格", sparseList.size())
+                    : String.format("剪切 %d×%d×%d", box.sizeX(), box.sizeY(), box.sizeZ());
             ExecutionContext execCtx = ExecutionContext.creative(player.getUUID());
-            EditTaskScheduler.enqueueFill(execCtx, level, box, Blocks.AIR.defaultBlockState(), summary,
-                    (success, txId, affected, approxBytes, message) ->
-                            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
-                                    txId, success, false, affected, approxBytes, message)));
+            if (isSparse) {
+                EditTaskScheduler.enqueueSparseBlocks(execCtx, level, sparseList,
+                        Blocks.AIR.defaultBlockState(), null, true, summary,
+                        (success, txId, affected, approxBytes, message) ->
+                                PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                                        txId, success, false, affected, approxBytes, message)));
+            } else {
+                EditTaskScheduler.enqueueFill(execCtx, level, box, Blocks.AIR.defaultBlockState(), summary,
+                        (success, txId, affected, approxBytes, message) ->
+                                PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                                        txId, success, false, affected, approxBytes, message)));
+            }
         }
     }
 
@@ -795,6 +846,7 @@ public final class NeoForgeNetwork {
                 new BlockPos(payload.destX(), payload.destY(), payload.destZ()),
                 transformed,
                 clearSourceBox,
+                moving ? entry.sourcePositions() : null,
                 payload.pasteAir(),
                 payload.keepExisting(),
                 summary,

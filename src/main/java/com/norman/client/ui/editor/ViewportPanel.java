@@ -43,6 +43,21 @@ public class ViewportPanel extends UiNode {
     }
 
     @Override
+    protected void renderOverlay(UiCanvas canvas, float mouseX, float mouseY, float partialTick) {
+        if (EditorTools.active() == EditorTools.FRUSTUM_SELECT && EditorTools.FRUSTUM_SELECT.isDraggingBox()) {
+            double[] r = EditorTools.FRUSTUM_SELECT.dragRect();
+            float x = (float) r[0];
+            float y = (float) r[1];
+            float w = (float) r[2];
+            float h = (float) r[3];
+            if (w >= 2.0f && h >= 2.0f) {
+                canvas.fillRect(x, y, x + w, y + h, 0x335B8FCC);
+                canvas.drawOutline(x, y, w, h, 0xFF7CC8FF);
+            }
+        }
+    }
+
+    @Override
     public boolean onMouseDown(UiMouseEvent event) {
         Minecraft client = Minecraft.getInstance();
         switch (event.button()) {

@@ -453,6 +453,21 @@ public final class ClientBlockPalette {
             }
             return;
         }
+        if (ClientIrregularSelection.isPresent()) {
+            long[] packed = ClientIrregularSelection.toPackedArray();
+            BlockStateId stateId = selectedId();
+            byte[] compatBytes = selectedCompatBytes();
+            String label = ModCompatRegistry.formatPaletteLabel(selected(), selectedEntry().compatTag()).getString();
+            String summary = "填充不规则选区 (" + packed.length + " 格) · " + label;
+            confirmIfHighRisk("不规则选区填充", selected(), () -> {
+                if (ClientHistoryManager.isServerBusy()) {
+                    return;
+                }
+                ClientHistoryManager.markServerRequestStarted();
+                EditorClientNetwork.sendPlaceBlocks(stateId, compatBytes, packed, true, summary);
+            });
+            return;
+        }
         BlockBox box = EditorTools.BOX_SELECT.liveDisplayBox();
         if (box == null) {
             if (client.player != null) {
@@ -471,12 +486,24 @@ public final class ClientBlockPalette {
         });
     }
 
-    /** Clears (empties to air) all blocks inside the active selection box via a 2PC transaction. */
+    /** Clears (empties to air) all blocks inside the active rectangular or irregular selection via a 2PC transaction. */
     public static void requestClearSelection(Minecraft client) {
         if (ClientHistoryManager.isServerBusy()) {
             if (client.player != null) {
                 client.player.sendOverlayMessage(Component.translatable("message.openworldeditor.edit_busy"));
             }
+            return;
+        }
+        if (ClientIrregularSelection.isPresent()) {
+            long[] packed = ClientIrregularSelection.toPackedArray();
+            String summary = "清空不规则选区 (" + packed.length + " 格)";
+            ClientHistoryManager.markServerRequestStarted();
+            EditorClientNetwork.sendPlaceBlocks(
+                    BlockStateCodecHelper.toBlockStateId(Blocks.AIR.defaultBlockState()),
+                    new byte[0],
+                    packed,
+                    true,
+                    summary);
             return;
         }
         BlockBox box = EditorTools.BOX_SELECT.liveDisplayBox();

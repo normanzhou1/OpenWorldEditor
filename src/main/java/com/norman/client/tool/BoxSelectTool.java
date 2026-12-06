@@ -265,6 +265,7 @@ public final class BoxSelectTool implements EditorTool {
             }
             return false;
         }
+        ClientIrregularSelection.clear();
         submitUpdatedBox(targetBox);
         return true;
     }
@@ -385,6 +386,7 @@ public final class BoxSelectTool implements EditorTool {
         if (hit != null) {
             awaitingSecondCorner = !awaitingSecondCorner;
             clearPendingSubmission();
+            ClientIrregularSelection.clear();
             EditorClientNetwork.sendSelectionCorner(hit);
             if (!awaitingSecondCorner) {
                 hoveredBlock = null;

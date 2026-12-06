@@ -6,6 +6,7 @@ import com.norman.client.ui.mc26.EditorSession;
 import com.norman.client.tool.BoxSelectTool;
 import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.ClientBlueprintPreview;
+import com.norman.client.tool.ClientIrregularSelection;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorViewport;
 import com.norman.openworldeditor.network.protocol.ClientSelectionState;
@@ -35,6 +36,8 @@ public final class EditorKeybinds {
     private static boolean tool4WasDown;
     private static boolean tool5WasDown;
     private static boolean tool6WasDown;
+    private static boolean tool7WasDown;
+    private static boolean tool8WasDown;
     private static boolean datumUpWasDown;
     private static boolean datumDownWasDown;
     private static boolean airToggleWasDown;
@@ -107,6 +110,8 @@ public final class EditorKeybinds {
             tool4WasDown = false;
             tool5WasDown = false;
             tool6WasDown = false;
+            tool7WasDown = false;
+            tool8WasDown = false;
             return;
         }
         var window = client.getWindow();
@@ -145,6 +150,18 @@ public final class EditorKeybinds {
             EditorTools.select(EditorTools.INSPECT_SELECT);
         }
         tool6WasDown = down6;
+
+        boolean down7 = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_7);
+        if (down7 && !tool7WasDown) {
+            EditorTools.select(EditorTools.FRUSTUM_SELECT);
+        }
+        tool7WasDown = down7;
+
+        boolean down8 = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_8);
+        if (down8 && !tool8WasDown) {
+            EditorTools.select(EditorTools.MAGIC_SELECT);
+        }
+        tool8WasDown = down8;
     }
 
     private static void pollToolActions(Minecraft client) {
@@ -235,6 +252,11 @@ public final class EditorKeybinds {
                     EditorTools.PLACEMENT.cancelStroke();
                 } else if (EditorTools.active() == EditorTools.PIPE_ROUTE && EditorTools.PIPE_ROUTE.hasActiveChain()) {
                     EditorTools.PIPE_ROUTE.endChain();
+                } else if (EditorTools.active() == EditorTools.FRUSTUM_SELECT
+                        && EditorTools.FRUSTUM_SELECT.isDraggingBox()) {
+                    EditorTools.FRUSTUM_SELECT.cancelDrag();
+                } else if (ClientIrregularSelection.isPresent()) {
+                    ClientIrregularSelection.clear();
                 } else {
                     boolean hasAnySelection = EditorTools.BOX_SELECT.liveDisplayBox() != null
                             || EditorTools.BOX_SELECT.isAwaitingSecondCorner()

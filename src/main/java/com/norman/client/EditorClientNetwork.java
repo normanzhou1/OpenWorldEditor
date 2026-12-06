@@ -152,10 +152,16 @@ public final class EditorClientNetwork {
 
     /** Requests clipboard capture (copy / cut / move) from the active server selection. */
     public static void sendClipboardCapture(ClipboardCapturePayload.Mode mode, boolean smartCopy) {
+        sendClipboardCapture(mode, smartCopy, new long[0]);
+    }
+
+    /** Requests clipboard capture from either rectangular selection or sparse irregular positions. */
+    public static void sendClipboardCapture(
+            ClipboardCapturePayload.Mode mode, boolean smartCopy, long[] sparsePositions) {
         if (Minecraft.getInstance().getConnection() == null) {
             return;
         }
-        ClientPacketDistributor.sendToServer(new ClipboardCapturePayload(mode, smartCopy));
+        ClientPacketDistributor.sendToServer(new ClipboardCapturePayload(mode, smartCopy, sparsePositions));
     }
 
     /** Requests a transformed 2PC paste or atomic move from the active server clipboard. */

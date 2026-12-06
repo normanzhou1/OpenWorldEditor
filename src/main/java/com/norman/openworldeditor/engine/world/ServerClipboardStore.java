@@ -3,17 +3,19 @@ package com.norman.openworldeditor.engine.world;
 import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
  * Ephemeral server-side per-player clipboard store holding captured volumes and optional move-source
- * bounding boxes. Cleared on logout, dimension switch, or server stop.
+ * bounding boxes / sparse positions. Cleared on logout, dimension switch, or server stop.
  */
 public final class ServerClipboardStore {
 
@@ -23,7 +25,8 @@ public final class ServerClipboardStore {
             String dimension,
             String name,
             CopyStrategy defaultStrategy,
-            boolean oneShotFullData) {
+            boolean oneShotFullData,
+            List<BlockPos> sourcePositions) {
 
         public ClipboardEntry(
                 PalettedVolume<BlockState, CompoundTag> volume,
@@ -31,7 +34,17 @@ public final class ServerClipboardStore {
                 String dimension,
                 String name,
                 CopyStrategy defaultStrategy) {
-            this(volume, sourceBox, dimension, name, defaultStrategy, false);
+            this(volume, sourceBox, dimension, name, defaultStrategy, false, null);
+        }
+
+        public ClipboardEntry(
+                PalettedVolume<BlockState, CompoundTag> volume,
+                BlockBox sourceBox,
+                String dimension,
+                String name,
+                CopyStrategy defaultStrategy,
+                boolean oneShotFullData) {
+            this(volume, sourceBox, dimension, name, defaultStrategy, oneShotFullData, null);
         }
     }
 
