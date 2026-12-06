@@ -8,6 +8,8 @@
     "GameRendererMixin",
     "GuiGraphicsExtractorMixin",
     "GuiMixin",
+    "MouseHandlerMixin",
+    "ScreenInvoker",
     "ScreenMixin",
     "SkyRendererMixin"
   ],

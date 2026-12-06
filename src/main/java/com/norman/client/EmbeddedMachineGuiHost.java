@@ -1,6 +1,7 @@
 package com.norman.client;
 
 import com.norman.client.mixin.AbstractContainerScreenAccessor;
+import com.norman.client.mixin.ScreenInvoker;
 import com.norman.client.tool.ClientTelemetryManager;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
@@ -18,6 +19,9 @@ import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.inventory.Slot;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.neoforge.client.event.RenderTooltipEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import org.jspecify.annotations.Nullable;
@@ -45,6 +49,9 @@ public final class EmbeddedMachineGuiHost {
 
     private static Integer savedLeft;
     private static Integer savedTop;
+    private static int windowOffsetX;
+    private static int windowOffsetY;
+    private static boolean renderingHostedTooltip;
     private static int preservedW;
     private static int preservedH;
 
@@ -60,10 +67,11 @@ public final class EmbeddedMachineGuiHost {
     /** Registers NeoForge screen event hooks for embedded container positioning & pointer routing. */
     public static void register() {
         NeoForge.EVENT_BUS.addListener(EmbeddedMachineGuiHost::onScreenInitPost);
-        NeoForge.EVENT_BUS.addListener(EmbeddedMachineGuiHost::onMousePressedPre);
-        NeoForge.EVENT_BUS.addListener(EmbeddedMachineGuiHost::onMouseDraggedPre);
-        NeoForge.EVENT_BUS.addListener(EmbeddedMachineGuiHost::onMouseReleasedPre);
-        NeoForge.EVENT_BUS.addListener(EmbeddedMachineGuiHost::onMouseScrolledPre);
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, EmbeddedMachineGuiHost::onMousePressedPre);
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, EmbeddedMachineGuiHost::onMouseDraggedPre);
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, EmbeddedMachineGuiHost::onMouseReleasedPre);
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, EmbeddedMachineGuiHost::onMouseScrolledPre);
+        NeoForge.EVENT_BUS.addListener(EmbeddedMachineGuiHost::onRenderTooltipPre);
     }
 
     public static boolean isPendingOpen() {
@@ -76,6 +84,30 @@ public final class EmbeddedMachineGuiHost {
 
     public static boolean isPlayerAnchored() {
         return pendingOpen || hostingActive;
+    }
+
+    /** True when {@code screen} is an embedded {@link AbstractContainerScreen} currently hosted by the editor. */
+    public static boolean isHostedContainerScreen(@Nullable Screen screen) {
+        return hostingActive
+                && preservedEditorScreen != null
+                && screen instanceof AbstractContainerScreen<?>
+                && screen != preservedEditorScreen;
+    }
+
+    public static int windowOffsetX() {
+        return windowOffsetX;
+    }
+
+    public static int windowOffsetY() {
+        return windowOffsetY;
+    }
+
+    public static double translateMouseX(@Nullable Screen screen, double mx) {
+        return isHostedContainerScreen(screen) ? mx - windowOffsetX : mx;
+    }
+
+    public static double translateMouseY(@Nullable Screen screen, double my) {
+        return isHostedContainerScreen(screen) ? my - windowOffsetY : my;
     }
 
     /**
@@ -135,6 +167,9 @@ public final class EmbeddedMachineGuiHost {
         hostingActive = false;
         pendingOpen = false;
         draggingWindow = false;
+        windowOffsetX = 0;
+        windowOffsetY = 0;
+        renderingHostedTooltip = false;
         endViewportDrags();
         Screen editorScreen = preservedEditorScreen;
         preservedEditorScreen = null;
@@ -188,10 +223,10 @@ public final class EmbeddedMachineGuiHost {
             next.added();
             minecraft.mouseHandler.releaseMouse();
             KeyMapping.releaseAll();
-            next.init(minecraft.getWindow().getGuiScaledWidth(), minecraft.getWindow().getGuiScaledHeight());
-            minecraft.updateTitle();
             pendingOpen = false;
             hostingActive = true;
+            next.init(minecraft.getWindow().getGuiScaledWidth(), minecraft.getWindow().getGuiScaledHeight());
+            minecraft.updateTitle();
             return true;
         }
 
@@ -209,6 +244,9 @@ public final class EmbeddedMachineGuiHost {
             Screen restore = preservedEditorScreen;
             hostingActive = false;
             draggingWindow = false;
+            windowOffsetX = 0;
+            windowOffsetY = 0;
+            renderingHostedTooltip = false;
             endViewportDrags();
 
             int guiW = minecraft.getWindow().getGuiScaledWidth();
@@ -244,72 +282,136 @@ public final class EmbeddedMachineGuiHost {
     }
 
     /**
-     * Renders the live editor viewport behind the embedded machine GUI plus a compact Axiom-style
-     * title bar & border frame instead of vanilla's full-screen black/blur backdrop.
+     * Renders the live editor viewport, floating frame, pose-translated container screen, and
+     * deferred tooltips without firing JEI's {@code ScreenEvent.Render.Background}.
+     */
+    public static boolean renderHostedContainerScreen(
+            Screen screen, GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        if (!isHostedContainerScreen(screen)) {
+            return false;
+        }
+        AbstractContainerScreen<?> acs = (AbstractContainerScreen<?>) screen;
+        AbstractContainerScreenAccessor acc = (AbstractContainerScreenAccessor) acs;
+        int baseLeft = acc.openworldeditor$getLeftPos();
+        int baseTop = acc.openworldeditor$getTopPos();
+        int imgW = acc.openworldeditor$getImageWidth();
+        int imgH = acc.openworldeditor$getImageHeight();
+
+        int[] clamped = FloatingWindowBounds.clamp(
+                baseLeft + windowOffsetX, baseTop + windowOffsetY, acs.width, acs.height, imgW, imgH);
+        int winLeft = clamped[0];
+        int winTop = clamped[1];
+        windowOffsetX = winLeft - baseLeft;
+        windowOffsetY = winTop - baseTop;
+
+        graphics.nextStratum();
+        preservedEditorScreen.extractRenderState(graphics, -1000, -1000, partialTick);
+        graphics.nextStratum();
+        renderFloatingWindowFrame(acs, graphics, winLeft, winTop, imgW, imgH, mouseX, mouseY);
+        graphics.nextStratum();
+
+        int localMouseX = mouseX - windowOffsetX;
+        int localMouseY = mouseY - windowOffsetY;
+        graphics.pose().pushMatrix();
+        graphics.pose().translate(windowOffsetX, windowOffsetY);
+        try {
+            ((ScreenInvoker) acs).openworldeditor$extractBackground(graphics, localMouseX, localMouseY, partialTick);
+            // Intentionally omit ScreenEvent.Render.Background so JEI overlay does not draw over editor UI.
+            graphics.nextStratum();
+            acs.extractRenderState(graphics, localMouseX, localMouseY, partialTick);
+        } finally {
+            graphics.pose().popMatrix();
+        }
+
+        renderingHostedTooltip = true;
+        try {
+            graphics.extractDeferredElements(localMouseX, localMouseY, partialTick);
+        } finally {
+            renderingHostedTooltip = false;
+        }
+        return true;
+    }
+
+    /**
+     * Suppresses vanilla's full-screen dark/blur backdrop on hosted container screens and renders the
+     * live editor viewport behind secondary sub-screens (e.g. NTM recipe selector).
      */
     public static boolean renderEmbeddedBackground(
             Screen screen, GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        if (isHostedContainerScreen(screen)) {
+            return true;
+        }
         if (!hostingActive || preservedEditorScreen == null || screen == preservedEditorScreen) {
             return false;
         }
         preservedEditorScreen.extractRenderState(graphics, -1000, -1000, partialTick);
         graphics.nextStratum();
-
-        if (screen instanceof AbstractContainerScreen<?> acs) {
-            AbstractContainerScreenAccessor acc = (AbstractContainerScreenAccessor) acs;
-            int left = acc.openworldeditor$getLeftPos();
-            int top = acc.openworldeditor$getTopPos();
-            int imgW = acc.openworldeditor$getImageWidth();
-            int imgH = acc.openworldeditor$getImageHeight();
-
-            int fx0 = left - FloatingWindowBounds.FRAME_PADDING;
-            int fy0 = top - FloatingWindowBounds.TITLE_BAR_HEIGHT;
-            int fx1 = left + imgW + FloatingWindowBounds.FRAME_PADDING;
-            int fy1 = top + imgH + FloatingWindowBounds.FRAME_PADDING;
-
-            // Outer border + dark panel body
-            graphics.fill(fx0 - 1, fy0 - 1, fx1 + 1, fy1 + 1, 0xFF3A4452);
-            graphics.fill(fx0, fy0, fx1, fy1, 0xEE181C22);
-
-            // Title bar
-            graphics.fill(fx0, fy0, fx1, top, 0xFF232933);
-            graphics.fill(fx0, top - 1, fx1, top, 0xFF3A4452);
-
-            var font = Minecraft.getInstance().font;
-            String titleStr = screen.getTitle().getString();
-            int maxTitleW = Math.max(24, imgW - FloatingWindowBounds.CLOSE_BTN_WIDTH - FloatingWindowBounds.RESET_BTN_WIDTH - 12);
-            if (font.width(titleStr) > maxTitleW) {
-                titleStr = font.plainSubstrByWidth(titleStr, Math.max(12, maxTitleW - 8)) + "…";
-            }
-            graphics.text(font, Component.literal(titleStr), fx0 + 6, fy0 + 5, 0xFFEAEFF5, false);
-
-            // [居中] button
-            int closeRight = fx1 - 2;
-            int closeLeft = closeRight - FloatingWindowBounds.CLOSE_BTN_WIDTH;
-            int resetRight = closeLeft - FloatingWindowBounds.BTN_GAP;
-            int resetLeft = resetRight - FloatingWindowBounds.RESET_BTN_WIDTH;
-            int btnTop = fy0 + 2;
-            int btnBottom = top - 2;
-
-            boolean hoverReset = FloatingWindowBounds.isInResetButton(mouseX, mouseY, left, top, imgW);
-            graphics.fill(resetLeft, btnTop, resetRight, btnBottom, hoverReset ? 0xFF3D4756 : 0xFF2B323D);
-            graphics.text(font, Component.literal("居中"), resetLeft + 4, btnTop + 3, 0xFFD0D8E2, false);
-
-            // [×] button
-            boolean hoverClose = FloatingWindowBounds.isInCloseButton(mouseX, mouseY, left, top, imgW);
-            graphics.fill(closeLeft, btnTop, closeRight, btnBottom, hoverClose ? 0xFFD64535 : 0xFF8C2A1E);
-            graphics.text(font, Component.literal("×"), closeLeft + 5, btnTop + 3, 0xFFFFFFFF, false);
-        } else {
-            graphics.fill(0, 0, screen.width, screen.height, 0x66000000);
-        }
+        graphics.fill(0, 0, screen.width, screen.height, 0x66000000);
         return true;
+    }
+
+    private static void renderFloatingWindowFrame(
+            Screen screen,
+            GuiGraphicsExtractor graphics,
+            int winLeft,
+            int winTop,
+            int imgW,
+            int imgH,
+            int mouseX,
+            int mouseY) {
+        int fx0 = winLeft - FloatingWindowBounds.FRAME_PADDING;
+        int fy0 = winTop - FloatingWindowBounds.TITLE_BAR_HEIGHT;
+        int fx1 = winLeft + imgW + FloatingWindowBounds.FRAME_PADDING;
+        int fy1 = winTop + imgH + FloatingWindowBounds.FRAME_PADDING;
+
+        graphics.fill(fx0 - 1, fy0 - 1, fx1 + 1, fy1 + 1, 0xFF3A4452);
+        graphics.fill(fx0, fy0, fx1, fy1, 0xEE181C22);
+
+        graphics.fill(fx0, fy0, fx1, winTop, 0xFF232933);
+        graphics.fill(fx0, winTop - 1, fx1, winTop, 0xFF3A4452);
+
+        var font = Minecraft.getInstance().font;
+        String titleStr = screen.getTitle().getString();
+        int maxTitleW = Math.max(24, imgW - FloatingWindowBounds.CLOSE_BTN_WIDTH - FloatingWindowBounds.RESET_BTN_WIDTH - 12);
+        if (font.width(titleStr) > maxTitleW) {
+            titleStr = font.plainSubstrByWidth(titleStr, Math.max(12, maxTitleW - 8)) + "…";
+        }
+        graphics.text(font, Component.literal(titleStr), fx0 + 6, fy0 + 5, 0xFFEAEFF5, false);
+
+        int closeRight = fx1 - 2;
+        int closeLeft = closeRight - FloatingWindowBounds.CLOSE_BTN_WIDTH;
+        int resetRight = closeLeft - FloatingWindowBounds.BTN_GAP;
+        int resetLeft = resetRight - FloatingWindowBounds.RESET_BTN_WIDTH;
+        int btnTop = fy0 + 2;
+        int btnBottom = winTop - 2;
+
+        boolean hoverReset = FloatingWindowBounds.isInResetButton(mouseX, mouseY, winLeft, winTop, imgW);
+        graphics.fill(resetLeft, btnTop, resetRight, btnBottom, hoverReset ? 0xFF3D4756 : 0xFF2B323D);
+        graphics.text(font, Component.literal("居中"), resetLeft + 4, btnTop + 3, 0xFFD0D8E2, false);
+
+        boolean hoverClose = FloatingWindowBounds.isInCloseButton(mouseX, mouseY, winLeft, winTop, imgW);
+        graphics.fill(closeLeft, btnTop, closeRight, btnBottom, hoverClose ? 0xFFD64535 : 0xFF8C2A1E);
+        graphics.text(font, Component.literal("×"), closeLeft + 5, btnTop + 3, 0xFFFFFFFF, false);
+    }
+
+    private static void onRenderTooltipPre(RenderTooltipEvent.Pre event) {
+        if (renderingHostedTooltip) {
+            event.setX(event.getX() + windowOffsetX);
+            event.setY(event.getY() + windowOffsetY);
+        }
     }
 
     private static void onScreenInitPost(ScreenEvent.Init.Post event) {
         if (!hostingActive || !(event.getScreen() instanceof AbstractContainerScreen<?> acs)) {
             return;
         }
+        updateWindowOffset(acs);
+    }
+
+    private static void updateWindowOffset(AbstractContainerScreen<?> acs) {
         AbstractContainerScreenAccessor acc = (AbstractContainerScreenAccessor) acs;
+        int baseLeft = acc.openworldeditor$getLeftPos();
+        int baseTop = acc.openworldeditor$getTopPos();
         int imgW = acc.openworldeditor$getImageWidth();
         int imgH = acc.openworldeditor$getImageHeight();
         int screenW = acs.width;
@@ -323,7 +425,8 @@ public final class EmbeddedMachineGuiHost {
             int vpRight = rect != null && rect.width() > 0 ? Math.round(rect.x() + rect.width()) : screenW;
             target = FloatingWindowBounds.defaultDockedPos(screenW, screenH, vpRight, imgW, imgH);
         }
-        moveContainerScreenTo(acs, acc, target[0], target[1]);
+        windowOffsetX = target[0] - baseLeft;
+        windowOffsetY = target[1] - baseTop;
     }
 
     private static void onMousePressedPre(ScreenEvent.MouseButtonPressed.Pre event) {
@@ -331,36 +434,35 @@ public final class EmbeddedMachineGuiHost {
             return;
         }
         AbstractContainerScreenAccessor acc = (AbstractContainerScreenAccessor) acs;
-        int left = acc.openworldeditor$getLeftPos();
-        int top = acc.openworldeditor$getTopPos();
+        int baseLeft = acc.openworldeditor$getLeftPos();
+        int baseTop = acc.openworldeditor$getTopPos();
+        int winLeft = baseLeft + windowOffsetX;
+        int winTop = baseTop + windowOffsetY;
         int imgW = acc.openworldeditor$getImageWidth();
         int imgH = acc.openworldeditor$getImageHeight();
         double mx = event.getMouseX();
         double my = event.getMouseY();
         int btn = event.getButton();
 
-        if (FloatingWindowBounds.isInTitleBar(mx, my, left, top, imgW)) {
+        if (FloatingWindowBounds.isInTitleBar(mx, my, winLeft, winTop, imgW)) {
             if (btn == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
-                if (FloatingWindowBounds.isInCloseButton(mx, my, left, top, imgW)) {
+                if (FloatingWindowBounds.isInCloseButton(mx, my, winLeft, winTop, imgW)) {
                     acs.onClose();
-                } else if (FloatingWindowBounds.isInResetButton(mx, my, left, top, imgW)) {
+                } else if (FloatingWindowBounds.isInResetButton(mx, my, winLeft, winTop, imgW)) {
                     savedLeft = null;
                     savedTop = null;
-                    var rect = EditorViewport.viewportRect();
-                    int vpRight = rect != null && rect.width() > 0 ? Math.round(rect.x() + rect.width()) : acs.width;
-                    int[] target = FloatingWindowBounds.defaultDockedPos(acs.width, acs.height, vpRight, imgW, imgH);
-                    moveContainerScreenTo(acs, acc, target[0], target[1]);
+                    updateWindowOffset(acs);
                 } else {
                     draggingWindow = true;
-                    dragOffsetX = mx - left;
-                    dragOffsetY = my - top;
+                    dragOffsetX = mx - winLeft;
+                    dragOffsetY = my - winTop;
                 }
                 event.setCanceled(true);
             }
             return;
         }
 
-        if (FloatingWindowBounds.isInFrame(mx, my, left, top, imgW, imgH)) {
+        if (isInHostedInteractiveArea(acs, acc, winLeft, winTop, imgW, imgH, mx, my)) {
             return;
         }
 
@@ -395,12 +497,15 @@ public final class EmbeddedMachineGuiHost {
         }
         if (draggingWindow) {
             AbstractContainerScreenAccessor acc = (AbstractContainerScreenAccessor) acs;
+            int baseLeft = acc.openworldeditor$getLeftPos();
+            int baseTop = acc.openworldeditor$getTopPos();
             int imgW = acc.openworldeditor$getImageWidth();
             int imgH = acc.openworldeditor$getImageHeight();
             int rawLeft = (int) Math.round(event.getMouseX() - dragOffsetX);
             int rawTop = (int) Math.round(event.getMouseY() - dragOffsetY);
             int[] clamped = FloatingWindowBounds.clamp(rawLeft, rawTop, acs.width, acs.height, imgW, imgH);
-            moveContainerScreenTo(acs, acc, clamped[0], clamped[1]);
+            windowOffsetX = clamped[0] - baseLeft;
+            windowOffsetY = clamped[1] - baseTop;
             savedLeft = clamped[0];
             savedTop = clamped[1];
             event.setCanceled(true);
@@ -433,37 +538,51 @@ public final class EmbeddedMachineGuiHost {
             return;
         }
         AbstractContainerScreenAccessor acc = (AbstractContainerScreenAccessor) acs;
-        int left = acc.openworldeditor$getLeftPos();
-        int top = acc.openworldeditor$getTopPos();
+        int winLeft = acc.openworldeditor$getLeftPos() + windowOffsetX;
+        int winTop = acc.openworldeditor$getTopPos() + windowOffsetY;
         int imgW = acc.openworldeditor$getImageWidth();
         int imgH = acc.openworldeditor$getImageHeight();
-        if (FloatingWindowBounds.isInFrame(event.getMouseX(), event.getMouseY(), left, top, imgW, imgH)) {
+        if (isInHostedInteractiveArea(acs, acc, winLeft, winTop, imgW, imgH, event.getMouseX(), event.getMouseY())) {
             return;
         }
         EditorCameraController.dolly(event.getScrollDeltaY());
         event.setCanceled(true);
     }
 
-    private static void moveContainerScreenTo(
+    private static boolean isInHostedInteractiveArea(
             AbstractContainerScreen<?> acs,
             AbstractContainerScreenAccessor acc,
-            int newLeft,
-            int newTop) {
-        int oldLeft = acc.openworldeditor$getLeftPos();
-        int oldTop = acc.openworldeditor$getTopPos();
-        int dx = newLeft - oldLeft;
-        int dy = newTop - oldTop;
-        if (dx == 0 && dy == 0) {
-            return;
+            int winLeft,
+            int winTop,
+            int imgW,
+            int imgH,
+            double mx,
+            double my) {
+        if (FloatingWindowBounds.isInFrame(mx, my, winLeft, winTop, imgW, imgH)) {
+            return true;
         }
-        acc.openworldeditor$setLeftPos(newLeft);
-        acc.openworldeditor$setTopPos(newTop);
+        double localX = mx - windowOffsetX;
+        double localY = my - windowOffsetY;
         for (GuiEventListener child : acs.children()) {
-            if (child instanceof AbstractWidget widget) {
-                widget.setX(widget.getX() + dx);
-                widget.setY(widget.getY() + dy);
+            if (child instanceof AbstractWidget w && w.visible) {
+                if (localX >= w.getX() - 2 && localX <= w.getX() + w.getWidth() + 2
+                        && localY >= w.getY() - 2 && localY <= w.getY() + w.getHeight() + 2) {
+                    return true;
+                }
             }
         }
+        int baseLeft = acc.openworldeditor$getLeftPos();
+        int baseTop = acc.openworldeditor$getTopPos();
+        for (Slot slot : acs.getMenu().slots) {
+            if (slot.isActive()) {
+                int sx = baseLeft + slot.x;
+                int sy = baseTop + slot.y;
+                if (localX >= sx - 4 && localX <= sx + 20 && localY >= sy - 4 && localY <= sy + 20) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static void endViewportDrags() {
@@ -484,6 +603,9 @@ public final class EmbeddedMachineGuiHost {
         preservedEditorScreen = null;
         activeMachinePos = null;
         draggingWindow = false;
+        windowOffsetX = 0;
+        windowOffsetY = 0;
+        renderingHostedTooltip = false;
         endViewportDrags();
     }
 }

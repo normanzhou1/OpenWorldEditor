@@ -11,14 +11,8 @@ public interface AbstractContainerScreenAccessor {
     @Accessor("leftPos")
     int openworldeditor$getLeftPos();
 
-    @Accessor("leftPos")
-    void openworldeditor$setLeftPos(int leftPos);
-
     @Accessor("topPos")
     int openworldeditor$getTopPos();
-
-    @Accessor("topPos")
-    void openworldeditor$setTopPos(int topPos);
 
     @Accessor("imageWidth")
     int openworldeditor$getImageWidth();
