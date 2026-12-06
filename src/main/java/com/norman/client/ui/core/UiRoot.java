@@ -331,6 +331,7 @@ public class UiRoot extends UiNode {
                 return dispatchMouseDownToTarget(popupHit, event);
             }
             dismissPopup();
+            return true;
         }
         for (int i = floatingWindows.size() - 1; i >= 0; i--) {
             UiFloatingWindow win = floatingWindows.get(i);

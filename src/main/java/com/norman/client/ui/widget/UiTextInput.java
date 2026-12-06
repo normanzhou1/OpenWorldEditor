@@ -28,9 +28,11 @@ public class UiTextInput extends UiNode {
     private float scrollX = 0.0f;
     private boolean draggingSelection = false;
     private float lastMeasuredCursorX = 0.0f;
+    private UiCanvas lastCanvas;
 
     private Consumer<String> onChanged;
     private Consumer<String> onSubmit;
+    private Runnable onFocusLostCallback;
 
     public UiTextInput() {
         setFocusable(true);
@@ -89,6 +91,18 @@ public class UiTextInput extends UiNode {
         return this;
     }
 
+    public UiTextInput setOnFocusLost(Runnable onFocusLostCallback) {
+        this.onFocusLostCallback = onFocusLostCallback;
+        return this;
+    }
+
+    @Override
+    public void onFocusLost() {
+        if (onFocusLostCallback != null) {
+            onFocusLostCallback.run();
+        }
+    }
+
     public int cursorPos() {
         return cursorPos;
     }
@@ -115,6 +129,7 @@ public class UiTextInput extends UiNode {
 
     @Override
     protected void renderSelf(UiCanvas canvas, float mouseX, float mouseY, float partialTick) {
+        this.lastCanvas = canvas;
         UiRect b = bounds();
         boolean focused = isFocused();
         int border = focused ? AxiomPalette.ACCENT : AxiomPalette.BORDER;
@@ -348,9 +363,21 @@ public class UiTextInput extends UiNode {
         if (relX <= 0.0f || value.isEmpty()) {
             return 0;
         }
-        float approxCharW = 5.4f * textScale;
-        int idx = Math.round(relX / approxCharW);
-        return Math.max(0, Math.min(value.length(), idx));
+        if (lastCanvas == null) {
+            float approxCharW = 5.4f * textScale;
+            return Math.max(0, Math.min(value.length(), Math.round(relX / approxCharW)));
+        }
+        int bestIdx = 0;
+        float bestDist = relX;
+        for (int i = 1; i <= value.length(); i++) {
+            float w = lastCanvas.measureTextWidthScaled(value.substring(0, i), textScale);
+            float dist = Math.abs(w - relX);
+            if (dist <= bestDist) {
+                bestDist = dist;
+                bestIdx = i;
+            }
+        }
+        return bestIdx;
     }
 
     private UiPlatform platform() {

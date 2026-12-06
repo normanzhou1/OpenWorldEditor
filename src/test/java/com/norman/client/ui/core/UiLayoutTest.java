@@ -72,4 +72,22 @@ class UiLayoutTest {
         label.measure(canvas, 60.0f, 200.0f);
         assertEquals(20.0f, label.measuredHeight(), 0.01f);
     }
+
+    @Test
+    void autoHeightParentWithFlexChildMeasuresContentHeightNotAvailableHeight() {
+        var canvas = new UiTestHarness.StubCanvas();
+        UiBox autoParent = UiBox.column().pad(2.0f);
+        autoParent.setWidth(200.0f);
+
+        UiBox flexChild = UiBox.column();
+        flexChild.setWidthPercent(100);
+        flexChild.setHeightFlex(1.0f);
+        UiBox inner = UiBox.column();
+        inner.setHeight(30.0f);
+        flexChild.add(inner);
+
+        autoParent.add(flexChild);
+        autoParent.measure(canvas, 200.0f, 500.0f);
+        assertEquals(34.0f, autoParent.measuredHeight(), 0.01f);
+    }
 }

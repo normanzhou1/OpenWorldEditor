@@ -404,14 +404,12 @@ public class UiNode {
         float finalW = switch (width.mode()) {
             case FIXED -> width.value();
             case PERCENT -> availW * (width.value() / 100.0f);
-            case FLEX -> Math.max(autoW, availW);
-            case AUTO -> autoW;
+            case FLEX, AUTO -> autoW;
         };
         float finalH = switch (height.mode()) {
             case FIXED -> height.value();
             case PERCENT -> availH * (height.value() / 100.0f);
-            case FLEX -> Math.max(autoH, availH);
-            case AUTO -> autoH;
+            case FLEX, AUTO -> autoH;
         };
         setMeasuredSize(finalW, finalH);
     }

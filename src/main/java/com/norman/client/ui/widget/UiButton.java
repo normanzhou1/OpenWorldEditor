@@ -27,6 +27,7 @@ public class UiButton extends UiNode {
     private Runnable onRightClick;
     private BiConsumer<UiCanvas, UiRect> customPainter;
     private boolean pressed;
+    private int lastModifiers;
 
     public UiButton() {
         setHeight(16);
@@ -110,6 +111,10 @@ public class UiButton extends UiNode {
         }
     }
 
+    public int lastModifiers() {
+        return lastModifiers;
+    }
+
     @Override
     public boolean onMouseDown(UiMouseEvent event) {
         if (!isEnabled()) {
@@ -117,6 +122,7 @@ public class UiButton extends UiNode {
         }
         if (event.button() == UiKeyCodes.MOUSE_LEFT || event.button() == UiKeyCodes.MOUSE_RIGHT) {
             pressed = true;
+            lastModifiers = event.modifiers();
             return true;
         }
         return false;
