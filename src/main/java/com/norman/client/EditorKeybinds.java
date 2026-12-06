@@ -34,6 +34,7 @@ public final class EditorKeybinds {
     private static boolean tool3WasDown;
     private static boolean tool4WasDown;
     private static boolean tool5WasDown;
+    private static boolean tool6WasDown;
     private static boolean datumUpWasDown;
     private static boolean datumDownWasDown;
     private static boolean airToggleWasDown;
@@ -49,6 +50,7 @@ public final class EditorKeybinds {
     private static boolean pasteWasDown;
     private static boolean moveWasDown;
     private static boolean rotateWasDown;
+    private static boolean pipeToggleXzWasDown;
     private static boolean mirrorWasDown;
     private static boolean nudgeNegXWasDown;
     private static boolean nudgePosXWasDown;
@@ -100,6 +102,7 @@ public final class EditorKeybinds {
             tool3WasDown = false;
             tool4WasDown = false;
             tool5WasDown = false;
+            tool6WasDown = false;
             return;
         }
         var window = client.getWindow();
@@ -132,6 +135,12 @@ public final class EditorKeybinds {
             EditorTools.select(EditorTools.PIPE_ROUTE);
         }
         tool5WasDown = down5;
+
+        boolean down6 = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_6);
+        if (down6 && !tool6WasDown) {
+            EditorTools.select(EditorTools.INSPECT_SELECT);
+        }
+        tool6WasDown = down6;
     }
 
     private static void pollToolActions(Minecraft client) {
@@ -212,7 +221,8 @@ public final class EditorKeybinds {
                 EditorTools.FOUNDATION.togglePickingDatumY();
             } else if (ClientBlueprintPreview.isPreviewActive()) {
                 ClientBlueprintPreview.cancel();
-            } else if (EditorTools.active() == EditorTools.PLACEMENT && EditorTools.PLACEMENT.isStroking()) {
+            } else if (EditorTools.active() == EditorTools.PLACEMENT
+                    && (EditorTools.PLACEMENT.isStroking() || EditorTools.PLACEMENT.isEraseStroking())) {
                 EditorTools.PLACEMENT.cancelStroke();
             } else if (EditorTools.active() == EditorTools.PIPE_ROUTE && EditorTools.PIPE_ROUTE.hasActiveChain()) {
                 EditorTools.PIPE_ROUTE.endChain();
@@ -380,7 +390,7 @@ public final class EditorKeybinds {
                 } else {
                     EditorTools.PLACEMENT.mirrorX();
                 }
-            } else {
+            } else if (selectionCenterActive) {
                 ClientBlueprintPreview.requestMoveWithTransform(
                         client,
                         shiftDown
@@ -389,6 +399,12 @@ public final class EditorKeybinds {
             }
         }
         mirrorWasDown = downF;
+
+        boolean downG = pipeToolActive && !ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_G);
+        if (downG && !pipeToggleXzWasDown) {
+            EditorTools.PIPE_ROUTE.toggleHorizontalPriority();
+        }
+        pipeToggleXzWasDown = downG;
 
         if (!fineTuneActive) {
             nudgeNegXWasDown = false;
@@ -428,6 +444,7 @@ public final class EditorKeybinds {
 
     private static void resetPreviewTransformKeyState() {
         rotateWasDown = false;
+        pipeToggleXzWasDown = false;
         mirrorWasDown = false;
         nudgeNegXWasDown = false;
         nudgePosXWasDown = false;

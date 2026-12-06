@@ -30,6 +30,16 @@ public final class PipePathPlanner {
             BendOrder[] values = values();
             return values[(ordinal() + 1) % values.length];
         }
+
+        /** Directly swaps horizontal X/Z axis priority while keeping vertical Y ordering intact. */
+        public BendOrder toggleHorizontalPriority() {
+            return switch (this) {
+                case X_Z_Y -> Z_X_Y;
+                case Z_X_Y -> X_Z_Y;
+                case Y_X_Z -> Y_Z_X;
+                case Y_Z_X -> Y_X_Z;
+            };
+        }
     }
 
     public record PipePlan(
@@ -37,7 +47,123 @@ public final class PipePathPlanner {
             List<PlacementStrokePlanner.GridPoint> waypoints) {
     }
 
+    public enum HorizontalDir {
+        NORTH(0, -1),
+        EAST(1, 0),
+        SOUTH(0, 1),
+        WEST(-1, 0);
+
+        private final int dx;
+        private final int dz;
+
+        HorizontalDir(int dx, int dz) {
+            this.dx = dx;
+            this.dz = dz;
+        }
+
+        public int dx() {
+            return dx;
+        }
+
+        public int dz() {
+            return dz;
+        }
+
+        public HorizontalDir cw() {
+            return values()[(ordinal() + 1) & 3];
+        }
+
+        public HorizontalDir ccw() {
+            return values()[(ordinal() + 3) & 3];
+        }
+
+        public HorizontalDir opposite() {
+            return values()[(ordinal() + 2) & 3];
+        }
+
+        public static HorizontalDir fromDelta(int dx, int dz) {
+            if (dx > 0 && dz == 0) {
+                return EAST;
+            }
+            if (dx < 0 && dz == 0) {
+                return WEST;
+            }
+            if (dz > 0 && dx == 0) {
+                return SOUTH;
+            }
+            if (dz < 0 && dx == 0) {
+                return NORTH;
+            }
+            return null;
+        }
+    }
+
+    public enum BendKind {
+        STRAIGHT("straight"),
+        LEFT("left"),
+        RIGHT("right");
+
+        private final String serializedName;
+
+        BendKind(String serializedName) {
+            this.serializedName = serializedName;
+        }
+
+        public String serializedName() {
+            return serializedName;
+        }
+    }
+
+    public record OrientedCell(
+            int x,
+            int y,
+            int z,
+            HorizontalDir facing,
+            BendKind bend) {
+    }
+
     private PipePathPlanner() {
+    }
+
+    /**
+     * Computes per-cell horizontal facing and 90° bend state along {@code cells} (following
+     * conveyor/belt semantics where a 90° corner faces {@code inDir} and bends {@code left} or
+     * {@code right} toward {@code outDir}).
+     */
+    public static List<OrientedCell> orientPath(
+            List<PlacementStrokePlanner.GridPoint> cells,
+            HorizontalDir initialIncomingDir,
+            HorizontalDir fallbackFacing) {
+        if (cells == null || cells.isEmpty()) {
+            return List.of();
+        }
+        HorizontalDir fallback = fallbackFacing != null ? fallbackFacing : HorizontalDir.NORTH;
+        List<OrientedCell> out = new ArrayList<>(cells.size());
+        HorizontalDir lastHoriz = initialIncomingDir;
+        for (int i = 0; i < cells.size(); i++) {
+            var cur = cells.get(i);
+            HorizontalDir inDir = (i == 0)
+                    ? initialIncomingDir
+                    : HorizontalDir.fromDelta(cur.x() - cells.get(i - 1).x(), cur.z() - cells.get(i - 1).z());
+            if (inDir != null) {
+                lastHoriz = inDir;
+            }
+            HorizontalDir outDir = (i + 1 < cells.size())
+                    ? HorizontalDir.fromDelta(cells.get(i + 1).x() - cur.x(), cells.get(i + 1).z() - cur.z())
+                    : null;
+
+            HorizontalDir facing;
+            BendKind bend;
+            if (inDir != null && outDir != null && inDir != outDir && inDir != outDir.opposite()) {
+                facing = inDir;
+                bend = (inDir.cw() == outDir) ? BendKind.RIGHT : BendKind.LEFT;
+            } else {
+                facing = outDir != null ? outDir : (inDir != null ? inDir : (lastHoriz != null ? lastHoriz : fallback));
+                bend = BendKind.STRAIGHT;
+            }
+            out.add(new OrientedCell(cur.x(), cur.y(), cur.z(), facing, bend));
+        }
+        return List.copyOf(out);
     }
 
     public static PipePlan plan(

@@ -44,6 +44,7 @@ public class ToolBarView extends View {
     private final Button foundationButton = toolButton(Icons.PAGE_FIT, "基准地基工具 (3)", EditorTools.FOUNDATION);
     private final Button placementButton = toolButton(Icons.WIDGET_BASIC, "放置工具 (4)", EditorTools.PLACEMENT);
     private final Button pipeRouteButton = toolButton(Icons.LINK, "铺线工具 (5)", EditorTools.PIPE_ROUTE);
+    private final Button inspectSelectButton = toolButton(Icons.CURSOR, "单方块/机器选择 (6)", EditorTools.INSPECT_SELECT);
 
     private final Label airModeLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT, 8.0f);
     private final Button airModeButton = new Button();
@@ -84,6 +85,7 @@ public class ToolBarView extends View {
     private final Label pipeAirLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.5f);
     private final Button pipeAirButton = smallActionButton("切换浮空选点 (X)");
     private final Button pipeBendButton = smallActionButton("拐向：先X后Z再Y (R)");
+    private final Button pipeToggleXzButton = smallActionButton("切换 X/Z 优先 (G)");
     private final Button pipeForceButton = smallActionButton("强制覆盖：关");
     private final Button pipeEndChainButton = smallActionButton("结束当前管线 (Esc)");
     private final Label pipeChainLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.5f);
@@ -93,6 +95,7 @@ public class ToolBarView extends View {
     private final UIElement foundationOptions = buildFoundationOptions();
     private final UIElement placementOptions = buildPlacementOptions();
     private final UIElement pipeRouteOptions = buildPipeRouteOptions();
+    private final UIElement inspectSelectOptions = buildInspectSelectOptions();
 
     private EditorTool shownTool;
     private boolean shownAirMode;
@@ -160,6 +163,8 @@ public class ToolBarView extends View {
                     rowElement.addChildren(placementButton);
                 } else if (row == 1 && column == 0) {
                     rowElement.addChildren(pipeRouteButton);
+                } else if (row == 1 && column == 1) {
+                    rowElement.addChildren(inspectSelectButton);
                 } else {
                     rowElement.addChildren(emptyCell());
                 }
@@ -194,8 +199,21 @@ public class ToolBarView extends View {
         container.layout(layout -> layout
                 .widthPercent(100)
                 .flexDirection(FlexDirection.COLUMN));
-        container.addChildren(cameraOptions, boxSelectOptions, foundationOptions, placementOptions, pipeRouteOptions);
+        container.addChildren(cameraOptions, boxSelectOptions, foundationOptions, placementOptions, pipeRouteOptions, inspectSelectOptions);
         return container;
+    }
+
+    private static UIElement buildInspectSelectOptions() {
+        var content = optionsColumn();
+        var name = AxiomTheme.label(Component.literal("单方块 / 机器选择 (6)"), 0xFFFFFFFF, 9.0f);
+        name.layout(layout -> layout.widthPercent(100));
+        content.addChildren(
+                name,
+                hint("左键点击：自动识别单方块或整台多方块机器并框选为当前选区"),
+                hint("框选后可直接 Ctrl+C / Ctrl+X / Ctrl+M / R / F 复制、移动或旋转"),
+                hint("Alt + 左键：打开机器遥测小窗（电量/流体/进度/物品）"),
+                hint("小窗内点「打开完整界面」可临时挂起编辑器进入原生GUI，关闭后自动返回"));
+        return content;
     }
 
     private static UIElement buildCameraOptions() {
@@ -572,8 +590,10 @@ public class ToolBarView extends View {
                 rotRow2,
                 placementConflictLabel,
                 hint("左键按住拖拽：沿轨迹密集排布虚影"),
+                hint("Ctrl+右键：擦除模式（多方块整机标红擦除）"),
+                hint("左Shift+Ctrl+右键：连锁擦除整条管道/同种方块"),
                 hint("往回拖拽：擦除接触到的虚影"),
-                hint("松开左键：一次确认建造（1 条历史）"),
+                hint("松开左键/右键：一次确认（1 条历史）"),
                 hint("蓝图自动贴合地形 · Esc取消本次拖拽"),
                 hint("Ctrl+滚轮浮空 · X恢复吸附 · R/F旋转镜像"));
         return content;
@@ -608,6 +628,10 @@ public class ToolBarView extends View {
             EditorTools.PIPE_ROUTE.cycleBendOrder();
             syncPipeRouteOptions(true);
         });
+        pipeToggleXzButton.setOnClick(e -> {
+            EditorTools.PIPE_ROUTE.toggleHorizontalPriority();
+            syncPipeRouteOptions(true);
+        });
         pipeForceButton.setOnClick(e -> {
             EditorTools.PIPE_ROUTE.toggleForcePlace();
             syncPipeRouteOptions(true);
@@ -622,13 +646,14 @@ public class ToolBarView extends View {
                 pipeAirLabel,
                 pipeAirButton,
                 pipeBendButton,
+                pipeToggleXzButton,
                 pipeForceButton,
                 pipeChainLabel,
                 pipeEndChainButton,
                 hint("左键点击：设立管线节点并自动连接"),
                 hint("移动鼠标：白色点+线实时预览路径"),
                 hint("每设一个节点记为 1 条独立历史（Ctrl+Z退回上节点）"),
-                hint("R 键：切换拐向 · Esc：结束当前管线"),
+                hint("R 切换拐向 · G 切换X/Z优先 · Esc 结束当前管线"),
                 hint("Ctrl+滚轮浮空 · X恢复吸附 · Q取色采样带流体管道"));
         return content;
     }
@@ -671,11 +696,13 @@ public class ToolBarView extends View {
             styleToolButton(foundationButton, active == EditorTools.FOUNDATION);
             styleToolButton(placementButton, active == EditorTools.PLACEMENT);
             styleToolButton(pipeRouteButton, active == EditorTools.PIPE_ROUTE);
+            styleToolButton(inspectSelectButton, active == EditorTools.INSPECT_SELECT);
             cameraOptions.setDisplay(active == EditorTools.CAMERA_MOVE);
             boxSelectOptions.setDisplay(active == EditorTools.BOX_SELECT);
             foundationOptions.setDisplay(active == EditorTools.FOUNDATION);
             placementOptions.setDisplay(active == EditorTools.PLACEMENT);
             pipeRouteOptions.setDisplay(active == EditorTools.PIPE_ROUTE);
+            inspectSelectOptions.setDisplay(active == EditorTools.INSPECT_SELECT);
         }
         if (active == EditorTools.BOX_SELECT) {
             syncAirMode(force);

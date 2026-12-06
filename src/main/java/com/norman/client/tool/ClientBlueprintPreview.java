@@ -97,6 +97,7 @@ public final class ClientBlueprintPreview {
 
     private static PalettedVolume<BlockState, CompoundTag> transformedCacheSource;
     private static HorizontalTransform transformedCacheTx;
+    private static BlueprintPreviewMesh.IncrementalBaker activeBaker;
     private static BlueprintPreviewMesh cachedMesh;
     private static int uiVersion;
 
@@ -445,6 +446,7 @@ public final class ClientBlueprintPreview {
             PalettedVolume<BlockState, CompoundTag> live = BlockStateTransformHelper.fromBlueprint(bp);
             installClipboard(bp, live, payload.name(),
                     payload.originX(), payload.originY(), payload.originZ(), payload.moveMode());
+            EditorTools.BOX_SELECT.clearSelection();
             if (payload.moveMode()) {
                 if (pendingPostCaptureAction != PostCaptureAction.NONE) {
                     stage = PlacementStage.FINE_TUNE;
@@ -792,7 +794,7 @@ public final class ClientBlueprintPreview {
         uiVersion++;
     }
 
-    /** Returns the baked 16³ mesh for the current transformed preview, baking once on change. */
+    /** Returns the baked 16³ mesh for the current transformed preview, baking incrementally for large volumes. */
     public static BlueprintPreviewMesh ensureMesh(Minecraft client) {
         if (!isPreviewActive()) {
             return null;
@@ -800,16 +802,31 @@ public final class ClientBlueprintPreview {
         if (cachedMesh != null && transformedCacheSource == baseVolume && transform.equals(transformedCacheTx)) {
             return cachedMesh;
         }
-        PalettedVolume<BlockState, CompoundTag> transformed =
-                BlockStateTransformHelper.transformVolume(baseVolume, transform, CopyStrategy.FULL_DATA);
-        cachedMesh = BlueprintPreviewMesh.bake(client, transformed);
-        transformedCacheSource = baseVolume;
-        transformedCacheTx = transform;
-        return cachedMesh;
+        if (activeBaker == null || transformedCacheSource != baseVolume || !transform.equals(transformedCacheTx)) {
+            PalettedVolume<BlockState, CompoundTag> transformed =
+                    BlockStateTransformHelper.transformVolume(baseVolume, transform, CopyStrategy.FULL_DATA);
+            transformedCacheSource = baseVolume;
+            transformedCacheTx = transform;
+            long cells = (long) transformed.sizeX() * transformed.sizeY() * transformed.sizeZ();
+            if (cells <= BlueprintPreviewMesh.INCREMENTAL_THRESHOLD_CELLS) {
+                cachedMesh = BlueprintPreviewMesh.bake(client, transformed);
+                activeBaker = null;
+                return cachedMesh;
+            }
+            activeBaker = new BlueprintPreviewMesh.IncrementalBaker(client, transformed);
+        }
+        activeBaker.step(BlueprintPreviewMesh.DEFAULT_SLICE_NANOS, BlueprintPreviewMesh.DEFAULT_SLICE_BLOCKS);
+        if (activeBaker.isComplete()) {
+            cachedMesh = activeBaker.completedMesh();
+            activeBaker = null;
+            return cachedMesh;
+        }
+        return activeBaker.snapshotMesh();
     }
 
     private static void invalidateMeshCache() {
         cachedMesh = null;
+        activeBaker = null;
         transformedCacheSource = null;
         transformedCacheTx = null;
     }

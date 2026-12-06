@@ -50,6 +50,35 @@ public record BlockStateId(String id, SortedMap<String, String> properties) {
         return new BlockStateId(id, new TreeMap<>(properties));
     }
 
+    /** Parses a canonical {@code id} or {@code id[k=v,...]} string produced by {@link #canonicalKey()}. */
+    public static BlockStateId parse(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalArgumentException("block state id must not be blank");
+        }
+        String trimmed = raw.trim();
+        int bracket = trimmed.indexOf('[');
+        if (bracket < 0) {
+            return of(trimmed);
+        }
+        if (!trimmed.endsWith("]")) {
+            throw new IllegalArgumentException("Malformed block state id: " + raw);
+        }
+        String id = trimmed.substring(0, bracket).trim();
+        String propBody = trimmed.substring(bracket + 1, trimmed.length() - 1).trim();
+        if (propBody.isEmpty()) {
+            return of(id);
+        }
+        SortedMap<String, String> props = new TreeMap<>();
+        for (String pair : propBody.split(",")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0 || eq >= pair.length() - 1) {
+                throw new IllegalArgumentException("Malformed block property in " + raw + ": " + pair);
+            }
+            props.put(pair.substring(0, eq).trim(), pair.substring(eq + 1).trim());
+        }
+        return new BlockStateId(id, props);
+    }
+
     /** True for {@code minecraft:air}; convenience for callers that treat air as empty. */
     public boolean isAir() {
         return "minecraft:air".equals(id);

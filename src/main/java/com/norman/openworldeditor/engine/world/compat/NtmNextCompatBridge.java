@@ -2,6 +2,7 @@ package com.norman.openworldeditor.engine.world.compat;
 
 import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
+import com.norman.openworldeditor.engine.core.telemetry.MachineTelemetry;
 import com.norman.openworldeditor.engine.core.volume.HorizontalTransform;
 import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
 import com.norman.openworldeditor.engine.world.BlockStateTransformHelper;
@@ -14,6 +15,8 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.Container;
+import net.minecraft.world.MenuProvider;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelReader;
@@ -34,7 +37,10 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Zero-hard-dependency runtime bridge to NTM NEXT's official {@code com.hbm.world.bulk.*} API
@@ -392,6 +398,76 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
     }
 
     @Override
+    public List<BlockPos> resolveMultiblockFootprint(Level level, BlockPos pos, BlockState state) {
+        if (!available
+                || level == null
+                || pos == null
+                || state == null
+                || state.isAir()
+                || multiblockCoreFootprint == null
+                || footprintLayoutOffsets == null
+                || footprintLayoutStates == null) {
+            return List.of();
+        }
+        BlockPos corePos = null;
+        if (multiblockCellClass.isInstance(state.getBlock()) || isFoldedCoreCell(state)) {
+            if (multiblockSurfaceCoreOfAny != null) {
+                try {
+                    corePos = (BlockPos) multiblockSurfaceCoreOfAny.invoke(level, pos, state);
+                } catch (Throwable t) {
+                    LOGGER.warn("MultiblockSurface.coreOfAny failed at {}: {}", pos, t.toString());
+                }
+            }
+        } else if (multiblockCoreClass.isInstance(state.getBlock())) {
+            corePos = pos;
+        } else {
+            return List.of();
+        }
+        if (corePos == null) {
+            return List.of(pos.immutable());
+        }
+        BlockState coreState = level.getBlockState(corePos);
+        if (!multiblockCoreClass.isInstance(coreState.getBlock()) || isFoldedCoreCell(coreState)) {
+            return List.of(pos.immutable());
+        }
+        Direction facing = coreState.hasProperty(BlockStateProperties.HORIZONTAL_FACING)
+                ? coreState.getValue(BlockStateProperties.HORIZONTAL_FACING)
+                : Direction.NORTH;
+        try {
+            Object layout = multiblockCoreFootprint.invoke(coreState.getBlock(), facing);
+            if (layout == null) {
+                return List.of(corePos.immutable(), pos.immutable());
+            }
+            long[] offsets = (long[]) footprintLayoutOffsets.invoke(layout);
+            BlockState[] states = (BlockState[]) footprintLayoutStates.invoke(layout);
+            if (offsets == null || states == null || offsets.length != states.length) {
+                return List.of(corePos.immutable(), pos.immutable());
+            }
+            Set<BlockPos> result = new LinkedHashSet<>();
+            result.add(corePos.immutable());
+            result.add(pos.immutable());
+            for (int i = 0; i < offsets.length; i++) {
+                BlockState cellState = states[i];
+                if (cellState == null || cellState.isAir()) {
+                    continue;
+                }
+                long offset = offsets[i];
+                BlockPos cellPos = corePos.offset(
+                        BlockPos.getX(offset),
+                        BlockPos.getY(offset),
+                        BlockPos.getZ(offset));
+                if (!level.getBlockState(cellPos).isAir()) {
+                    result.add(cellPos);
+                }
+            }
+            return List.copyOf(result);
+        } catch (Throwable t) {
+            LOGGER.warn("Failed to resolve multiblock footprint at {}: {}", pos, t.toString());
+            return List.of(corePos.immutable(), pos.immutable());
+        }
+    }
+
+    @Override
     public PalettedVolume<BlockState, CompoundTag> synthesizePlacementVolume(BlockState state) {
         if (!available
                 || state == null
@@ -692,5 +768,142 @@ public final class NtmNextCompatBridge implements ModCompatBridge {
         tag.putString("id", "hbm:bulk");
         tag.put(BULK_KEY, data);
         return tag;
+    }
+
+    @Override
+    public BlockPos resolveCorePos(Level level, BlockPos pos, BlockState state) {
+        if (!available || level == null || pos == null || state == null || multiblockSurfaceCoreOfAny == null) {
+            return pos;
+        }
+        try {
+            BlockPos core = (BlockPos) multiblockSurfaceCoreOfAny.invoke(level, pos, state);
+            return core != null ? core : pos;
+        } catch (Throwable t) {
+            return pos;
+        }
+    }
+
+    @Override
+    public Optional<MachineTelemetry> inspectMachine(ServerLevel level, BlockPos pos, BlockState state) {
+        if (!available || level == null || pos == null || state == null || !owns(state)) {
+            return Optional.empty();
+        }
+        BlockPos corePos = resolveCorePos(level, pos, state);
+        BlockState coreState = corePos.equals(pos) ? state : level.getBlockState(corePos);
+        BlockEntity be = level.getBlockEntity(corePos);
+        if (be == null) {
+            return Optional.empty();
+        }
+
+        String blockId = BuiltInRegistries.BLOCK.getKey(coreState.getBlock()).toString();
+        String displayName = coreState.getBlock().getName().getString();
+        boolean hasGui = be instanceof MenuProvider
+                || coreState.getMenuProvider(level, corePos) != null
+                || (machineBlockEntityClass != null && machineBlockEntityClass.isInstance(be));
+
+        MachineTelemetry.EnergyInfo energy = readNtmEnergy(be);
+        java.util.List<MachineTelemetry.FluidTankInfo> fluids = readNtmFluids(be);
+        java.util.List<MachineTelemetry.ItemSlotInfo> items = new java.util.ArrayList<>();
+        if (be instanceof Container container) {
+            int size = container.getContainerSize();
+            for (int i = 0; i < size && items.size() < 27; i++) {
+                ItemStack stack = container.getItem(i);
+                if (!stack.isEmpty()) {
+                    items.add(new MachineTelemetry.ItemSlotInfo(
+                            BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(),
+                            stack.getHoverName().getString(),
+                            stack.getCount()));
+                }
+            }
+        }
+
+        boolean active = readBooleanField(be, "isProgressing", false);
+        int progress = readIntField(be, "progress", 0);
+        int maxProgress = readIntField(be, "maxProgress", 0);
+        String recipeLabel = readRecipeLabel(be);
+
+        return Optional.of(new MachineTelemetry(
+                corePos.getX(), corePos.getY(), corePos.getZ(),
+                blockId, displayName, hasGui, active, progress, maxProgress, recipeLabel,
+                energy, fluids, items));
+    }
+
+    private static MachineTelemetry.EnergyInfo readNtmEnergy(BlockEntity be) {
+        try {
+            Class<?> energyClass = Class.forName("com.hbm.api.energymk2.EnergyHandler", false, be.getClass().getClassLoader());
+            if (!energyClass.isInstance(be)) {
+                return null;
+            }
+            long stored = (long) energyClass.getMethod("getPower").invoke(be);
+            long cap = (long) energyClass.getMethod("getMaxPower").invoke(be);
+            return new MachineTelemetry.EnergyInfo(stored, Math.max(0L, cap), "HE");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static java.util.List<MachineTelemetry.FluidTankInfo> readNtmFluids(BlockEntity be) {
+        java.util.List<MachineTelemetry.FluidTankInfo> out = new java.util.ArrayList<>();
+        try {
+            ClassLoader cl = be.getClass().getClassLoader();
+            Class<?> fluidHandlerClass = Class.forName("com.hbm.api.fluidmk2.FluidHandler", false, cl);
+            if (!fluidHandlerClass.isInstance(be)) {
+                return out;
+            }
+            Class<?> tankClass = Class.forName("com.hbm.inventory.fluid.tank.FluidTankNTM", false, cl);
+            var getFill = tankClass.getMethod("getFill");
+            var getMaxFill = tankClass.getMethod("getMaxFill");
+            var getTankType = tankClass.getMethod("getTankType");
+            java.util.function.Consumer<Object> visitor = tank -> {
+                if (tank == null || out.size() >= 6) {
+                    return;
+                }
+                try {
+                    int fill = (int) getFill.invoke(tank);
+                    int max = (int) getMaxFill.invoke(tank);
+                    Fluid fluid = (Fluid) getTankType.invoke(tank);
+                    String name = fluid != null && fluid != Fluids.EMPTY
+                            ? fluid.defaultFluidState().createLegacyBlock().getBlock().getName().getString()
+                            : "空";
+                    int color = (fluid != null && fluid != Fluids.EMPTY) ? 0xFF3A9BDC : 0xFF4A5058;
+                    out.add(new MachineTelemetry.FluidTankInfo(name, fill, max, color));
+                } catch (Throwable ignored) {
+                }
+            };
+            fluidHandlerClass.getMethod("forEachTank", java.util.function.Consumer.class).invoke(be, visitor);
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private static boolean readBooleanField(Object target, String name, boolean fallback) {
+        try {
+            var f = target.getClass().getField(name);
+            return f.getBoolean(target);
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private static int readIntField(Object target, String name, int fallback) {
+        try {
+            var f = target.getClass().getField(name);
+            return f.getInt(target);
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private static String readRecipeLabel(Object target) {
+        try {
+            var f = target.getClass().getField("recipeModule");
+            Object mod = f.get(target);
+            if (mod != null) {
+                String name = (String) mod.getClass().getMethod("getRecipeName").invoke(mod);
+                return name != null ? name : "";
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
     }
 }

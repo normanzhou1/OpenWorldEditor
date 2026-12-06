@@ -4,6 +4,7 @@ import com.norman.client.tool.BoxSelectTool;
 import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.tool.FoundationTool;
+import com.norman.client.tool.InspectSelectTool;
 import com.norman.client.tool.PipeRouteTool;
 import com.norman.client.tool.PlacementTool;
 import com.norman.openworldeditor.engine.core.camera.EditorCamera;
@@ -107,6 +108,8 @@ public final class EditorSelectionRenderer {
                 emitPlacementToolOverlay(EditorTools.PLACEMENT);
             } else if (!previewActive && EditorTools.active() == EditorTools.PIPE_ROUTE) {
                 emitPipeRouteOverlay(EditorTools.PIPE_ROUTE);
+            } else if (!previewActive && EditorTools.active() == EditorTools.INSPECT_SELECT) {
+                emitInspectSelectOverlay(EditorTools.INSPECT_SELECT);
             }
         } catch (IllegalStateException noCollector) {
             if (!collectorMissingLogged) {
@@ -223,6 +226,15 @@ public final class EditorSelectionRenderer {
     }
 
     private static void emitPlacementToolOverlay(PlacementTool placement) {
+        if (placement.isEraseModeActive()) {
+            var eraseCells = placement.erasePreviewCells();
+            int count = Math.min(eraseCells.size(), 4096);
+            for (int i = 0; i < count; i++) {
+                Gizmos.cuboid(eraseCells.get(i), 0.012f,
+                        GizmoStyle.strokeAndFill(0xFFFF3B3B, 2.4f, 0x48FF3B3B));
+            }
+            return;
+        }
         var origins = placement.previewOrigins();
         var conflicts = placement.conflictCells();
         int ghostStroke = placement.isAirTargetMode() ? 0xEE7CC8FF : 0xDDFFFFFF;
@@ -252,6 +264,20 @@ public final class EditorSelectionRenderer {
         }
         for (BlockPos c : conflicts) {
             Gizmos.cuboid(c, 0.012f, GizmoStyle.strokeAndFill(0xFFFF3B3B, 2.6f, 0x78FF2B2B));
+        }
+    }
+
+    private static void emitInspectSelectOverlay(InspectSelectTool inspectTool) {
+        var footprint = inspectTool.hoveredFootprint();
+        if (footprint != null && !footprint.isEmpty()) {
+            for (BlockPos p : footprint) {
+                Gizmos.cuboid(p, 0.01f, GizmoStyle.strokeAndFill(0xFF3FD8FF, 2.0f, 0x383FD8FF));
+            }
+            return;
+        }
+        BlockPos hovered = inspectTool.hoveredBlock();
+        if (hovered != null) {
+            Gizmos.cuboid(hovered, 0.01f, GizmoStyle.strokeAndFill(0xFF3FD8FF, 2.0f, 0x383FD8FF));
         }
     }
 

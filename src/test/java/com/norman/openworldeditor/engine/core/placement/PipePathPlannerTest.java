@@ -39,4 +39,50 @@ class PipePathPlannerTest {
         assertEquals(6, plan.cells().size());
         assertEquals(2, plan.waypoints().size());
     }
+
+    @Test
+    void orientPathComputesStraightAndLeftRightBends() {
+        // East 2 steps then South 2 steps -> clockwise (RIGHT) bend at (2, 64, 0)
+        PipePathPlanner.PipePlan cwPlan = PipePathPlanner.plan(0, 64, 0, 2, 64, 2, PipePathPlanner.BendOrder.X_Z_Y);
+        List<PipePathPlanner.OrientedCell> cw = PipePathPlanner.orientPath(
+                cwPlan.cells(), PipePathPlanner.HorizontalDir.NORTH, PipePathPlanner.HorizontalDir.NORTH);
+        assertEquals(5, cw.size());
+        // Node 0 came from NORTH and goes EAST -> RIGHT bend facing NORTH
+        assertEquals(PipePathPlanner.HorizontalDir.NORTH, cw.get(0).facing());
+        assertEquals(PipePathPlanner.BendKind.RIGHT, cw.get(0).bend());
+        // Straight East cell
+        assertEquals(PipePathPlanner.HorizontalDir.EAST, cw.get(1).facing());
+        assertEquals(PipePathPlanner.BendKind.STRAIGHT, cw.get(1).bend());
+        // Corner at (2, 64, 0): came EAST, goes SOUTH -> RIGHT bend facing EAST
+        assertEquals(PipePathPlanner.HorizontalDir.EAST, cw.get(2).facing());
+        assertEquals(PipePathPlanner.BendKind.RIGHT, cw.get(2).bend());
+        // Straight South cells
+        assertEquals(PipePathPlanner.HorizontalDir.SOUTH, cw.get(3).facing());
+        assertEquals(PipePathPlanner.BendKind.STRAIGHT, cw.get(3).bend());
+        assertEquals(PipePathPlanner.HorizontalDir.SOUTH, cw.get(4).facing());
+        assertEquals(PipePathPlanner.BendKind.STRAIGHT, cw.get(4).bend());
+
+        // East 2 steps then North 2 steps -> counter-clockwise (LEFT) bend at (2, 64, 0)
+        PipePathPlanner.PipePlan ccwPlan = PipePathPlanner.plan(0, 64, 0, 2, 64, -2, PipePathPlanner.BendOrder.X_Z_Y);
+        List<PipePathPlanner.OrientedCell> ccw = PipePathPlanner.orientPath(
+                ccwPlan.cells(), null, PipePathPlanner.HorizontalDir.NORTH);
+        assertEquals(PipePathPlanner.HorizontalDir.EAST, ccw.get(0).facing());
+        assertEquals(PipePathPlanner.BendKind.STRAIGHT, ccw.get(0).bend());
+        assertEquals(PipePathPlanner.HorizontalDir.EAST, ccw.get(2).facing());
+        assertEquals(PipePathPlanner.BendKind.LEFT, ccw.get(2).bend());
+        assertEquals(PipePathPlanner.HorizontalDir.NORTH, ccw.get(4).facing());
+        assertEquals(PipePathPlanner.BendKind.STRAIGHT, ccw.get(4).bend());
+    }
+
+    @Test
+    void toggleHorizontalPrioritySwapsXzWithoutTouchingYOrder() {
+        assertEquals(PipePathPlanner.BendOrder.Z_X_Y,
+                PipePathPlanner.BendOrder.X_Z_Y.toggleHorizontalPriority());
+        assertEquals(PipePathPlanner.BendOrder.X_Z_Y,
+                PipePathPlanner.BendOrder.Z_X_Y.toggleHorizontalPriority());
+        assertEquals(PipePathPlanner.BendOrder.Y_Z_X,
+                PipePathPlanner.BendOrder.Y_X_Z.toggleHorizontalPriority());
+        assertEquals(PipePathPlanner.BendOrder.Y_X_Z,
+                PipePathPlanner.BendOrder.Y_Z_X.toggleHorizontalPriority());
+    }
 }

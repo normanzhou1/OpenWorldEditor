@@ -8,9 +8,13 @@ import com.lowdragmc.lowdraglib2.gui.ui.elements.Dialog;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.TextArea;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.TextField;
 import com.norman.client.EditorClientNetwork;
+import com.norman.client.history.ClientHistoryEntry;
 import com.norman.client.history.ClientHistoryManager;
+import com.norman.client.ldlib.ui.HighRiskConfirmDialog;
 import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.ClientBlueprintPreview;
+import com.norman.client.tool.ClientTelemetryManager;
+import com.norman.client.tool.EditorTool;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
@@ -20,6 +24,7 @@ import com.norman.openworldeditor.network.protocol.ClientSelectionState;
 import com.norman.openworldeditor.network.protocol.EditorStatePayload;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
@@ -46,6 +51,12 @@ public final class EditorSession {
     private static long enterRequestedAtNanos;
     private static EditorWindow window;
     private static ClientLevel openedLevel;
+    /** True while the editor is temporarily suspended so the player can use a native machine GUI. */
+    private static boolean suspendedForMachineGui;
+    private static boolean sawForeignScreen;
+    private static long suspendedAtNanos;
+    private static ClientHistoryEntry.CameraPose savedCameraPose;
+    private static EditorTool savedTool;
     /** True while the editor hid the HUD, i.e. it was visible when the editor opened. */
     private static boolean hidHud;
     /** GUI scale that was in effect before the editor forced its own, or {@code null} if unchanged. */
@@ -133,7 +144,20 @@ public final class EditorSession {
 
         open = true;
         openedLevel = client.level;
-        EditorWindow shown = EditorWindow.show(WINDOW_ID, ViewportEditor::new);
+        EditorWindow shown;
+        try {
+            shown = EditorWindow.show(WINDOW_ID, ViewportEditor::new);
+        } catch (Throwable t) {
+            ViewportLog.event("editor: failed to open ViewportEditor: {}", t.toString());
+            org.slf4j.LoggerFactory.getLogger("openworldeditor").error("Failed to open ViewportEditor", t);
+            open = false;
+            openedLevel = null;
+            EditorViewport.setActive(false);
+            restoreHud(client);
+            restoreEditorGuiScale(client);
+            EditorClientNetwork.sendExit();
+            return;
+        }
         if (shown == null) {
             // Already hosted in a window of its own. The game-window session cannot manage that host,
             // so undo the activation instead of leaving a viewport with no screen behind it.
@@ -147,6 +171,14 @@ public final class EditorSession {
             return;
         }
         window = shown;
+        ClientBlockPalette.setHighRiskConfirmHandler((req, onConfirm) -> {
+            var ui = activeModularUI();
+            if (ui == null) {
+                onConfirm.run();
+            } else {
+                HighRiskConfirmDialog.show(ui, req.operationName(), req.state(), onConfirm);
+            }
+        });
         ViewportLog.event("editor: opened {} (right shift closes)", WINDOW_ID);
     }
 
@@ -169,6 +201,7 @@ public final class EditorSession {
         EditorTools.reset();
         ClientHistoryManager.reset();
         ClientBlueprintPreview.resetSessionState();
+        ClientTelemetryManager.closeAll();
         ClientBlockPalette.disarmEyedropper();
         ClientSelectionState.reset();
         LdlibImeBridge.reset(client);
@@ -207,9 +240,15 @@ public final class EditorSession {
         window = null;
         openedLevel = null;
         EditorTools.reset();
+        EditorTools.FOUNDATION.resetWorldState();
         ClientEditorState.reset();
         ClientBlueprintPreview.resetSessionState();
+        ClientTelemetryManager.closeAll();
         ClientSelectionState.reset();
+        suspendedForMachineGui = false;
+        sawForeignScreen = false;
+        savedCameraPose = null;
+        savedTool = null;
         LdlibImeBridge.reset(client);
         EditorViewport.resetWithoutRestore();
         EditorCameraController.resetViewMode();
@@ -227,10 +266,115 @@ public final class EditorSession {
     }
 
     /**
-     * Called every client tick: detects disconnect/level change or the window closing itself
-     * (title-bar X, File menu) and runs the matching cleanup.
+     * Temporarily suspends the editor UI so a native machine container {@code Screen} can open
+     * cleanly, preserving camera pose, active tool, selection, and telemetry cards.
+     */
+    public static void openMachineGui(Minecraft client, BlockPos pos) {
+        if (!open || client == null || pos == null || client.level == null || client.player == null) {
+            return;
+        }
+        savedCameraPose = EditorCameraController.capturePose();
+        savedTool = EditorTools.active();
+        suspendedForMachineGui = true;
+        sawForeignScreen = false;
+        suspendedAtNanos = System.nanoTime();
+        open = false;
+
+        EditorWindow closing = window;
+        window = null;
+        LdlibImeBridge.reset(client);
+        EditorViewport.setPresentationRect(null);
+        EditorViewport.setActive(false);
+        if (closing != null) {
+            closing.closeWindow();
+        }
+        if (client.gui.screen() != null) {
+            client.gui.setScreen(null);
+        }
+        restoreHud(client);
+        scheduleEditorGuiScaleRestore(client);
+        EditorClientNetwork.sendOpenMachineGui(pos);
+    }
+
+    private static void resumeFromMachineGui(Minecraft client) {
+        if (client == null || client.level == null || client.player == null || client.gui.screen() != null) {
+            return;
+        }
+        applyEditorGuiScale(client);
+        EditorViewport.setActive(true);
+        if (savedCameraPose != null) {
+            EditorCameraController.restorePose(savedCameraPose);
+            savedCameraPose = null;
+        }
+        if (savedTool != null) {
+            EditorTools.select(savedTool);
+            savedTool = null;
+        }
+        hidHud = false;
+        if (!client.gui.hud.isHidden()) {
+            client.gui.hud.toggle();
+            hidHud = true;
+        }
+        open = true;
+        openedLevel = client.level;
+        EditorWindow shown;
+        try {
+            shown = EditorWindow.show(WINDOW_ID, ViewportEditor::new);
+        } catch (Throwable t) {
+            ViewportLog.event("editor: failed to open ViewportEditor: {}", t.toString());
+            org.slf4j.LoggerFactory.getLogger("openworldeditor").error("Failed to open ViewportEditor", t);
+            open = false;
+            openedLevel = null;
+            EditorViewport.setActive(false);
+            restoreHud(client);
+            restoreEditorGuiScale(client);
+            EditorClientNetwork.sendExit();
+            return;
+        }
+        if (shown == null) {
+            open = false;
+            EditorViewport.setActive(false);
+            restoreHud(client);
+            restoreEditorGuiScale(client);
+            EditorClientNetwork.sendExit();
+            return;
+        }
+        window = shown;
+        ClientTelemetryManager.resubscribeAll();
+        ClientBlockPalette.setHighRiskConfirmHandler((req, onConfirm) -> {
+            var ui = activeModularUI();
+            if (ui == null) {
+                onConfirm.run();
+            } else {
+                HighRiskConfirmDialog.show(ui, req.operationName(), req.state(), onConfirm);
+            }
+        });
+    }
+
+    /**
+     * Called every client tick: detects disconnect/level change, suspended machine GUI close,
+     * or the window closing itself (title-bar X, File menu) and runs the matching cleanup.
      */
     public static void tick(Minecraft client) {
+        if (suspendedForMachineGui) {
+            if (client.level == null || client.player == null || client.level != openedLevel) {
+                suspendedForMachineGui = false;
+                sawForeignScreen = false;
+                onDisconnectOrLevelChange(client);
+                return;
+            }
+            var screen = client.gui.screen();
+            if (screen != null && !(screen instanceof ModularUIScreen)) {
+                sawForeignScreen = true;
+            } else if ((sawForeignScreen && screen == null)
+                    || (!sawForeignScreen && System.nanoTime() - suspendedAtNanos > 2_000_000_000L)) {
+                suspendedForMachineGui = false;
+                sawForeignScreen = false;
+                EditorClientNetwork.sendResumeEditorAfterGui();
+                resumeFromMachineGui(client);
+            }
+            return;
+        }
         if (enterPending && System.nanoTime() - enterRequestedAtNanos >= ENTER_TIMEOUT_NANOS) {
             enterPending = false;
         }
@@ -281,6 +425,14 @@ public final class EditorSession {
         var ui = screen.getModularUI();
         var focused = ui == null ? null : ui.getFocusedElement();
         return focused instanceof TextField || focused instanceof TextArea;
+    }
+
+    private static com.lowdragmc.lowdraglib2.gui.ui.ModularUI activeModularUI() {
+        Minecraft client = Minecraft.getInstance();
+        if (client.gui.screen() instanceof ModularUIScreen screen) {
+            return screen.getModularUI();
+        }
+        return null;
     }
 
     /**

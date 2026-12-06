@@ -34,6 +34,9 @@ import java.util.Map;
 public final class BlueprintPreviewMesh {
 
     public static final int CHUNK_SIZE = 16;
+    public static final int INCREMENTAL_THRESHOLD_CELLS = 1024;
+    public static final long DEFAULT_SLICE_NANOS = 2_000_000L;
+    public static final int DEFAULT_SLICE_BLOCKS = 1024;
     private static final int GHOST_ALPHA = 0x94; // ~58% opacity
     private static final Direction[] DIRECTIONS = Direction.values();
 
@@ -41,6 +44,12 @@ public final class BlueprintPreviewMesh {
             int chunkX,
             int chunkY,
             int chunkZ,
+            float minX,
+            float minY,
+            float minZ,
+            float maxX,
+            float maxY,
+            float maxZ,
             float[] positions,
             float[] uvs,
             float[] normals,
@@ -76,122 +85,194 @@ public final class BlueprintPreviewMesh {
         if (client == null || volume == null) {
             return new BlueprintPreviewMesh(List.of(), 0);
         }
-        BlockStateModelSet modelSet = client.getModelManager().getBlockStateModelSet();
-        BlockColors blockColors = client.getBlockColors();
-        int sizeX = volume.sizeX();
-        int sizeY = volume.sizeY();
-        int sizeZ = volume.sizeZ();
-        int chunkCountX = (sizeX + CHUNK_SIZE - 1) / CHUNK_SIZE;
-        int chunkCountZ = (sizeZ + CHUNK_SIZE - 1) / CHUNK_SIZE;
+        IncrementalBaker baker = new IncrementalBaker(client, volume);
+        baker.step(Long.MAX_VALUE / 4, Integer.MAX_VALUE);
+        return baker.completedMesh();
+    }
 
-        Map<Long, Builder> builders = new LinkedHashMap<>();
-        List<BlockStateModelPart> parts = new ArrayList<>(4);
-        int totalQuads = 0;
+    /**
+     * Time-sliced incremental 16³ mesh baker that processes large volumes across frames under a
+     * nanosecond + block budget without stalling the render thread.
+     */
+    public static final class IncrementalBaker {
 
-        for (int y = 0; y < sizeY; y++) {
-            for (int z = 0; z < sizeZ; z++) {
-                for (int x = 0; x < sizeX; x++) {
-                    BlockState state = volume.get(x, y, z);
-                    if (state == null || state.isAir()) {
-                        continue;
-                    }
-                    int cx = x / CHUNK_SIZE;
-                    int cy = y / CHUNK_SIZE;
-                    int cz = z / CHUNK_SIZE;
-                    long key = ((long) cy * chunkCountZ + cz) * chunkCountX + cx;
-                    Builder builder = null;
+        private final BlockStateModelSet modelSet;
+        private final BlockColors blockColors;
+        private final PalettedVolume<BlockState, ?> volume;
+        private final int sizeX;
+        private final int sizeY;
+        private final int sizeZ;
+        private final int chunkCountX;
+        private final int chunkCountZ;
+        private final int totalCells;
+        private final Map<Long, Builder> builders = new LinkedHashMap<>();
+        private final List<BlockStateModelPart> parts = new ArrayList<>(4);
 
-                    BlockStateModel model = modelSet.get(state);
-                    boolean invisible = state.getRenderShape() == RenderShape.INVISIBLE;
-                    boolean emittedAnyQuad = false;
-                    if (!invisible) {
-                        parts.clear();
-                        RandomSource rand = RandomSource.create(mixSeed(x, y, z));
-                        model.collectParts(BlockAndTintGetter.EMPTY, BlockPos.ZERO, state, rand, parts);
+        private int cursor;
+        private int totalQuads;
+        private BlueprintPreviewMesh cachedCompleted;
+        private BlueprintPreviewMesh lastSnapshot;
+        private int lastSnapshotCursor = -1;
 
-                        for (BlockStateModelPart part : parts) {
-                            for (Direction dir : DIRECTIONS) {
-                                if (isNeighborOccluding(volume, sizeX, sizeY, sizeZ, x, y, z, dir)) {
-                                    continue;
-                                }
-                                List<BakedQuad> quads = part.getQuads(dir);
-                                for (BakedQuad quad : quads) {
-                                    if (!isBlockAtlasQuad(quad)) {
-                                        continue;
-                                    }
-                                    if (builder == null) {
-                                        builder = builders.computeIfAbsent(key, ignored -> new Builder());
-                                    }
-                                    builder.addBakedQuad(x, y, z, quad, state, blockColors);
-                                    totalQuads++;
-                                    emittedAnyQuad = true;
-                                }
+        public IncrementalBaker(Minecraft client, PalettedVolume<BlockState, ?> volume) {
+            this.modelSet = client.getModelManager().getBlockStateModelSet();
+            this.blockColors = client.getBlockColors();
+            this.volume = volume;
+            this.sizeX = volume.sizeX();
+            this.sizeY = volume.sizeY();
+            this.sizeZ = volume.sizeZ();
+            this.chunkCountX = (sizeX + CHUNK_SIZE - 1) / CHUNK_SIZE;
+            this.chunkCountZ = (sizeZ + CHUNK_SIZE - 1) / CHUNK_SIZE;
+            this.totalCells = sizeX * sizeY * sizeZ;
+        }
+
+        public boolean isComplete() {
+            return cursor >= totalCells;
+        }
+
+        /** Advances baking within {@code maxNanos} and {@code maxBlocks} budgets. */
+        public void step(long maxNanos, int maxBlocks) {
+            if (isComplete()) {
+                return;
+            }
+            long deadline = maxNanos >= Long.MAX_VALUE / 8 ? Long.MAX_VALUE : System.nanoTime() + maxNanos;
+            int processed = 0;
+            int layerStride = sizeX * sizeZ;
+            while (cursor < totalCells && processed < maxBlocks) {
+                int y = cursor / layerStride;
+                int rem = cursor - y * layerStride;
+                int z = rem / sizeX;
+                int x = rem - z * sizeX;
+                bakeCell(x, y, z);
+                cursor++;
+                processed++;
+                if ((processed & 63) == 0 && System.nanoTime() >= deadline) {
+                    break;
+                }
+            }
+        }
+
+        public BlueprintPreviewMesh snapshotMesh() {
+            if (isComplete()) {
+                return completedMesh();
+            }
+            if (lastSnapshot != null && lastSnapshotCursor == cursor) {
+                return lastSnapshot;
+            }
+            lastSnapshot = buildMeshSnapshot();
+            lastSnapshotCursor = cursor;
+            return lastSnapshot;
+        }
+
+        public BlueprintPreviewMesh completedMesh() {
+            if (cachedCompleted == null) {
+                cachedCompleted = buildMeshSnapshot();
+            }
+            return cachedCompleted;
+        }
+
+        private void bakeCell(int x, int y, int z) {
+            BlockState state = volume.get(x, y, z);
+            if (state == null || state.isAir()) {
+                return;
+            }
+            int cx = x / CHUNK_SIZE;
+            int cy = y / CHUNK_SIZE;
+            int cz = z / CHUNK_SIZE;
+            long key = ((long) cy * chunkCountZ + cz) * chunkCountX + cx;
+            Builder builder = null;
+
+            BlockStateModel model = modelSet.get(state);
+            boolean invisible = state.getRenderShape() == RenderShape.INVISIBLE;
+            boolean emittedAnyQuad = false;
+            if (!invisible) {
+                parts.clear();
+                RandomSource rand = RandomSource.create(mixSeed(x, y, z));
+                model.collectParts(BlockAndTintGetter.EMPTY, BlockPos.ZERO, state, rand, parts);
+
+                for (BlockStateModelPart part : parts) {
+                    for (Direction dir : DIRECTIONS) {
+                        if (isNeighborOccluding(volume, sizeX, sizeY, sizeZ, x, y, z, dir)) {
+                            continue;
+                        }
+                        List<BakedQuad> quads = part.getQuads(dir);
+                        for (BakedQuad quad : quads) {
+                            if (!isBlockAtlasQuad(quad)) {
+                                continue;
                             }
-                            List<BakedQuad> unculled = part.getQuads(null);
-                            for (BakedQuad quad : unculled) {
-                                if (!isBlockAtlasQuad(quad)) {
-                                    continue;
-                                }
-                                if (builder == null) {
-                                    builder = builders.computeIfAbsent(key, ignored -> new Builder());
-                                }
-                                builder.addBakedQuad(x, y, z, quad, state, blockColors);
-                                totalQuads++;
-                                emittedAnyQuad = true;
+                            if (builder == null) {
+                                builder = builders.computeIfAbsent(key, ignored -> new Builder());
                             }
+                            builder.addBakedQuad(x, y, z, quad, state, blockColors);
+                            totalQuads++;
+                            emittedAnyQuad = true;
                         }
                     }
-
-                    // Special-rendered blocks (chests, signs, banners) have empty model parts; emit a
-                    // tinted translucent fallback cube using their particle sprite, skipping invisible
-                    // non-BE blocks (multiblock dummy cells, barriers, structure_void) and missingno.
-                    if (!emittedAnyQuad && (!invisible || state.hasBlockEntity())) {
-                        TextureAtlasSprite sprite = model
-                                .particleMaterial(BlockAndTintGetter.EMPTY, BlockPos.ZERO, state)
-                                .sprite();
-                        if (sprite != null
-                                && sprite.atlasLocation().equals(TextureAtlas.LOCATION_BLOCKS)
-                                && sprite.contents() != null
-                                && !MissingTextureAtlasSprite.getLocation().equals(sprite.contents().name())) {
-                            for (BlockFace face : BlockFace.values()) {
-                                int nx = x + face.dx();
-                                int ny = y + face.dy();
-                                int nz = z + face.dz();
-                                boolean outside = nx < 0 || ny < 0 || nz < 0
-                                        || nx >= sizeX || ny >= sizeY || nz >= sizeZ;
-                                if (!outside && isCellOccluding(volume.get(nx, ny, nz))) {
-                                    continue;
-                                }
-                                if (builder == null) {
-                                    builder = builders.computeIfAbsent(key, ignored -> new Builder());
-                                }
-                                builder.addFallbackFace(x, y, z, face, sprite);
-                                totalQuads++;
-                            }
+                    List<BakedQuad> unculled = part.getQuads(null);
+                    for (BakedQuad quad : unculled) {
+                        if (!isBlockAtlasQuad(quad)) {
+                            continue;
                         }
+                        if (builder == null) {
+                            builder = builders.computeIfAbsent(key, ignored -> new Builder());
+                        }
+                        builder.addBakedQuad(x, y, z, quad, state, blockColors);
+                        totalQuads++;
+                        emittedAnyQuad = true;
+                    }
+                }
+            }
+
+            // Special-rendered blocks (chests, signs, banners) have empty model parts; emit a
+            // tinted translucent fallback cube using their particle sprite, skipping invisible
+            // non-BE blocks (multiblock dummy cells, barriers, structure_void) and missingno.
+            if (!emittedAnyQuad && (!invisible || state.hasBlockEntity())) {
+                TextureAtlasSprite sprite = model
+                        .particleMaterial(BlockAndTintGetter.EMPTY, BlockPos.ZERO, state)
+                        .sprite();
+                if (sprite != null
+                        && sprite.atlasLocation().equals(TextureAtlas.LOCATION_BLOCKS)
+                        && sprite.contents() != null
+                        && !MissingTextureAtlasSprite.getLocation().equals(sprite.contents().name())) {
+                    for (BlockFace face : BlockFace.values()) {
+                        int nx = x + face.dx();
+                        int ny = y + face.dy();
+                        int nz = z + face.dz();
+                        boolean outside = nx < 0 || ny < 0 || nz < 0
+                                || nx >= sizeX || ny >= sizeY || nz >= sizeZ;
+                        if (!outside && isCellOccluding(volume.get(nx, ny, nz))) {
+                            continue;
+                        }
+                        if (builder == null) {
+                            builder = builders.computeIfAbsent(key, ignored -> new Builder());
+                        }
+                        builder.addFallbackFace(x, y, z, face, sprite);
+                        totalQuads++;
                     }
                 }
             }
         }
 
-        List<BakedChunk> baked = new ArrayList<>(builders.size());
-        for (Map.Entry<Long, Builder> e : builders.entrySet()) {
-            long key = e.getKey();
-            int cx = (int) (key % chunkCountX);
-            long rest = key / chunkCountX;
-            int cz = (int) (rest % chunkCountZ);
-            int cy = (int) (rest / chunkCountZ);
-            baked.add(e.getValue().build(cx, cy, cz));
-        }
-        baked.sort((a, b) -> {
-            int byY = Integer.compare(a.chunkY, b.chunkY);
-            if (byY != 0) {
-                return byY;
+        private BlueprintPreviewMesh buildMeshSnapshot() {
+            List<BakedChunk> baked = new ArrayList<>(builders.size());
+            for (Map.Entry<Long, Builder> e : builders.entrySet()) {
+                long key = e.getKey();
+                int cx = (int) (key % chunkCountX);
+                long rest = key / chunkCountX;
+                int cz = (int) (rest % chunkCountZ);
+                int cy = (int) (rest / chunkCountZ);
+                baked.add(e.getValue().build(cx, cy, cz));
             }
-            int byZ = Integer.compare(a.chunkZ, b.chunkZ);
-            return byZ != 0 ? byZ : Integer.compare(a.chunkX, b.chunkX);
-        });
-        return new BlueprintPreviewMesh(List.copyOf(baked), totalQuads);
+            baked.sort((a, b) -> {
+                int byY = Integer.compare(a.chunkY, b.chunkY);
+                if (byY != 0) {
+                    return byY;
+                }
+                int byZ = Integer.compare(a.chunkZ, b.chunkZ);
+                return byZ != 0 ? byZ : Integer.compare(a.chunkX, b.chunkX);
+            });
+            return new BlueprintPreviewMesh(List.copyOf(baked), totalQuads);
+        }
     }
 
     private static boolean isNeighborOccluding(
@@ -244,6 +325,21 @@ public final class BlueprintPreviewMesh {
         private float[] normals = new float[256 * 3];
         private int[] colors = new int[256];
         private int count;
+        private float minX = Float.POSITIVE_INFINITY;
+        private float minY = Float.POSITIVE_INFINITY;
+        private float minZ = Float.POSITIVE_INFINITY;
+        private float maxX = Float.NEGATIVE_INFINITY;
+        private float maxY = Float.NEGATIVE_INFINITY;
+        private float maxZ = Float.NEGATIVE_INFINITY;
+
+        private void expandBounds(float vx, float vy, float vz) {
+            if (vx < minX) minX = vx;
+            if (vy < minY) minY = vy;
+            if (vz < minZ) minZ = vz;
+            if (vx > maxX) maxX = vx;
+            if (vy > maxY) maxY = vy;
+            if (vz > maxZ) maxZ = vz;
+        }
 
         void addBakedQuad(
                 int bx, int by, int bz,
@@ -276,9 +372,13 @@ public final class BlueprintPreviewMesh {
                 int vertexColor = applyTint(argb, c);
                 int idx3 = count * 3;
                 int idx2 = count * 2;
-                positions[idx3] = bx + p.x();
-                positions[idx3 + 1] = by + p.y();
-                positions[idx3 + 2] = bz + p.z();
+                float vx = bx + p.x();
+                float vy = by + p.y();
+                float vz = bz + p.z();
+                expandBounds(vx, vy, vz);
+                positions[idx3] = vx;
+                positions[idx3 + 1] = vy;
+                positions[idx3 + 2] = vz;
                 uvs[idx2] = UVPair.unpackU(uv);
                 uvs[idx2 + 1] = UVPair.unpackV(uv);
                 normals[idx3] = nx;
@@ -312,9 +412,13 @@ public final class BlueprintPreviewMesh {
             for (int c = 0; c < 4; c++) {
                 int idx3 = count * 3;
                 int idx2 = count * 2;
-                positions[idx3] = bx + face.cornerComponent(c, 0);
-                positions[idx3 + 1] = by + face.cornerComponent(c, 1);
-                positions[idx3 + 2] = bz + face.cornerComponent(c, 2);
+                float vx = bx + face.cornerComponent(c, 0);
+                float vy = by + face.cornerComponent(c, 1);
+                float vz = bz + face.cornerComponent(c, 2);
+                expandBounds(vx, vy, vz);
+                positions[idx3] = vx;
+                positions[idx3 + 1] = vy;
+                positions[idx3 + 2] = vz;
                 uvs[idx2] = cu[c];
                 uvs[idx2 + 1] = cv[c];
                 normals[idx3] = face.normalX();
@@ -348,8 +452,15 @@ public final class BlueprintPreviewMesh {
         }
 
         BakedChunk build(int cx, int cy, int cz) {
+            float bMinX = count == 0 ? 0f : minX;
+            float bMinY = count == 0 ? 0f : minY;
+            float bMinZ = count == 0 ? 0f : minZ;
+            float bMaxX = count == 0 ? 0f : maxX;
+            float bMaxY = count == 0 ? 0f : maxY;
+            float bMaxZ = count == 0 ? 0f : maxZ;
             return new BakedChunk(
                     cx, cy, cz,
+                    bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ,
                     Arrays.copyOf(positions, count * 3),
                     Arrays.copyOf(uvs, count * 2),
                     Arrays.copyOf(normals, count * 3),

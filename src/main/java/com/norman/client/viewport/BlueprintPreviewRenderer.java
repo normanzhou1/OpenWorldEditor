@@ -51,6 +51,9 @@ public final class BlueprintPreviewRenderer {
             return;
         }
         if (EditorTools.active() == EditorTools.PLACEMENT) {
+            if (EditorTools.PLACEMENT.isEraseModeActive()) {
+                return;
+            }
             List<BlockPos> origins = EditorTools.PLACEMENT.previewOrigins();
             if (origins.isEmpty()) {
                 return;

@@ -24,6 +24,11 @@ public interface EditorTool {
         return false;
     }
 
+    /** Handles right mouse press inside the viewport. Return {@code true} if consumed. */
+    default boolean onRightDown(Minecraft client, double mouseX, double mouseY) {
+        return false;
+    }
+
     /** Handles pointer motion inside the viewport. Return {@code true} to consume propagation. */
     default boolean onMouseMove(Minecraft client, double mouseX, double mouseY) {
         return false;
@@ -31,6 +36,11 @@ public interface EditorTool {
 
     /** Handles pointer release inside the viewport. Return {@code true} if consumed. */
     default boolean onLeftUp(Minecraft client, double mouseX, double mouseY) {
+        return false;
+    }
+
+    /** Handles right mouse release inside the viewport. Return {@code true} if consumed. */
+    default boolean onRightUp(Minecraft client, double mouseX, double mouseY) {
         return false;
     }
 

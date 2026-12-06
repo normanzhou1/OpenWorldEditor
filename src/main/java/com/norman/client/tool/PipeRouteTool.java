@@ -6,21 +6,29 @@ import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.client.viewport.EditorViewport;
 import com.norman.client.viewport.ViewportPicking;
+import com.norman.openworldeditor.engine.core.blueprint.BlockStateId;
 import com.norman.openworldeditor.engine.core.placement.PipePathPlanner;
 import com.norman.openworldeditor.engine.core.placement.PlacementStrokePlanner;
 import com.norman.openworldeditor.engine.world.BlockStateCodecHelper;
 import com.norman.openworldeditor.engine.world.compat.ModCompatRegistry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.EnumProperty;
+import net.minecraft.world.level.block.state.properties.Property;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 /**
  * Pipe / cable routing tool (hotkey {@code 5}):
@@ -51,6 +59,7 @@ public final class PipeRouteTool implements EditorTool {
 
     private PipePathPlanner.PipePlan previewPlan;
     private final List<BlockPos> previewConflicts = new ArrayList<>();
+    private PipePathPlanner.HorizontalDir lastIncomingDir;
     private int uiVersion;
 
     @Override
@@ -105,6 +114,17 @@ public final class PipeRouteTool implements EditorTool {
         uiVersion++;
     }
 
+    public void toggleHorizontalPriority() {
+        bendOrder = bendOrder.toggleHorizontalPriority();
+        rebuildPreview(Minecraft.getInstance());
+        uiVersion++;
+        Minecraft client = Minecraft.getInstance();
+        if (client != null && client.player != null) {
+            client.player.sendOverlayMessage(
+                    Component.literal("铺线水平优先已切换：" + bendOrder.displayName()));
+        }
+    }
+
     public boolean isForcePlace() {
         return forcePlace;
     }
@@ -146,6 +166,7 @@ public final class PipeRouteTool implements EditorTool {
         nodeStack.clear();
         previewPlan = null;
         previewConflicts.clear();
+        lastIncomingDir = null;
         uiVersion++;
     }
 
@@ -161,6 +182,7 @@ public final class PipeRouteTool implements EditorTool {
                 nodeStack.addFirst(revertToNode);
             }
         }
+        lastIncomingDir = null;
         rebuildPreview(Minecraft.getInstance());
         uiVersion++;
     }
@@ -222,17 +244,22 @@ public final class PipeRouteTool implements EditorTool {
             }
             return true;
         }
-        var stateId = BlockStateCodecHelper.toBlockStateId(state);
+        boolean directional = state.hasProperty(BlockStateProperties.HORIZONTAL_FACING);
         byte[] compatBytes = ClientBlockPalette.selectedCompatBytes();
         String label = ModCompatRegistry.formatPaletteLabel(
                 state, ClientBlockPalette.selectedEntry().compatTag()).getString();
 
         if (nodeStack.isEmpty()) {
+            BlockState initialState = directional
+                    ? state.setValue(BlockStateProperties.HORIZONTAL_FACING, cameraHorizontalDirection())
+                    : state;
+            BlockStateId stateId = BlockStateCodecHelper.toBlockStateId(initialState);
             long[] packed = {target.asLong()};
             ClientHistoryManager.markNextBlockEditPipeNode(null);
             ClientHistoryManager.markServerRequestStarted();
             EditorClientNetwork.sendPlaceBlocks(
                     stateId, compatBytes, packed, forcePlace, "铺线起点 " + label);
+            lastIncomingDir = null;
             nodeStack.addFirst(target);
         } else {
             BlockPos prev = nodeStack.peekFirst();
@@ -244,25 +271,65 @@ public final class PipeRouteTool implements EditorTool {
                     target.getX(), target.getY(), target.getZ(),
                     bendOrder);
             List<PlacementStrokePlanner.GridPoint> cells = plan.cells();
-            List<Long> toPlace = new ArrayList<>(cells.size());
-            for (var c : cells) {
-                if (c.x() == prev.getX() && c.y() == prev.getY() && c.z() == prev.getZ()) {
-                    continue;
+            if (directional) {
+                PipePathPlanner.HorizontalDir fallbackDir = toHorizontalDir(cameraHorizontalDirection());
+                List<PipePathPlanner.OrientedCell> oriented =
+                        PipePathPlanner.orientPath(cells, lastIncomingDir, fallbackDir);
+                boolean includeStartWaypoint = client.level.getBlockState(prev).is(state.getBlock());
+                int startIdx = includeStartWaypoint ? 0 : 1;
+                if (startIdx >= oriented.size()) {
+                    return true;
                 }
-                toPlace.add(BlockPos.asLong(c.x(), c.y(), c.z()));
+                int count = oriented.size() - startIdx;
+                long[] packed = new long[count];
+                int[] stateIndices = new int[count];
+                Map<BlockStateId, Integer> paletteMap = new LinkedHashMap<>();
+                List<BlockStateId> palette = new ArrayList<>();
+                for (int i = startIdx; i < oriented.size(); i++) {
+                    var oc = oriented.get(i);
+                    BlockState cellState = applyOrientation(state, oc);
+                    BlockStateId id = BlockStateCodecHelper.toBlockStateId(cellState);
+                    int palIdx = paletteMap.computeIfAbsent(id, k -> {
+                        int nextIdx = palette.size();
+                        palette.add(k);
+                        return nextIdx;
+                    });
+                    int outIdx = i - startIdx;
+                    packed[outIdx] = BlockPos.asLong(oc.x(), oc.y(), oc.z());
+                    stateIndices[outIdx] = palIdx;
+                }
+                PipePathPlanner.HorizontalDir trailingHoriz = trailingHorizontalDir(cells);
+                if (trailingHoriz != null) {
+                    lastIncomingDir = trailingHoriz;
+                }
+                ClientHistoryManager.markNextBlockEditPipeNode(prev);
+                ClientHistoryManager.markServerRequestStarted();
+                EditorClientNetwork.sendPlaceRoute(
+                        palette, stateIndices, compatBytes, packed, forcePlace,
+                        "铺线 " + packed.length + " 格 " + label);
+                nodeStack.addFirst(target);
+            } else {
+                BlockStateId stateId = BlockStateCodecHelper.toBlockStateId(state);
+                List<Long> toPlace = new ArrayList<>(cells.size());
+                for (var c : cells) {
+                    if (c.x() == prev.getX() && c.y() == prev.getY() && c.z() == prev.getZ()) {
+                        continue;
+                    }
+                    toPlace.add(BlockPos.asLong(c.x(), c.y(), c.z()));
+                }
+                if (toPlace.isEmpty()) {
+                    return true;
+                }
+                long[] packed = new long[toPlace.size()];
+                for (int i = 0; i < toPlace.size(); i++) {
+                    packed[i] = toPlace.get(i);
+                }
+                ClientHistoryManager.markNextBlockEditPipeNode(prev);
+                ClientHistoryManager.markServerRequestStarted();
+                EditorClientNetwork.sendPlaceBlocks(
+                        stateId, compatBytes, packed, forcePlace, "铺线 " + packed.length + " 格 " + label);
+                nodeStack.addFirst(target);
             }
-            if (toPlace.isEmpty()) {
-                return true;
-            }
-            long[] packed = new long[toPlace.size()];
-            for (int i = 0; i < toPlace.size(); i++) {
-                packed[i] = toPlace.get(i);
-            }
-            ClientHistoryManager.markNextBlockEditPipeNode(prev);
-            ClientHistoryManager.markServerRequestStarted();
-            EditorClientNetwork.sendPlaceBlocks(
-                    stateId, compatBytes, packed, forcePlace, "铺线 " + packed.length + " 格 " + label);
-            nodeStack.addFirst(target);
         }
         rebuildPreview(client);
         uiVersion++;
@@ -382,5 +449,61 @@ public final class PipeRouteTool implements EditorTool {
 
     private static double clampAirDistance(double d) {
         return Math.max(AIR_MIN_DISTANCE, Math.min(AIR_MAX_DISTANCE, d));
+    }
+
+    private static Direction cameraHorizontalDirection() {
+        Direction dir = Direction.fromYRot(EditorViewport.camera().yaw());
+        return dir.getAxis().isHorizontal() ? dir : Direction.NORTH;
+    }
+
+    private static PipePathPlanner.HorizontalDir toHorizontalDir(Direction dir) {
+        return switch (dir) {
+            case EAST -> PipePathPlanner.HorizontalDir.EAST;
+            case SOUTH -> PipePathPlanner.HorizontalDir.SOUTH;
+            case WEST -> PipePathPlanner.HorizontalDir.WEST;
+            default -> PipePathPlanner.HorizontalDir.NORTH;
+        };
+    }
+
+    private static Direction toMcDirection(PipePathPlanner.HorizontalDir dir) {
+        return switch (dir) {
+            case EAST -> Direction.EAST;
+            case SOUTH -> Direction.SOUTH;
+            case WEST -> Direction.WEST;
+            case NORTH -> Direction.NORTH;
+        };
+    }
+
+    private static PipePathPlanner.HorizontalDir trailingHorizontalDir(List<PlacementStrokePlanner.GridPoint> cells) {
+        for (int i = cells.size() - 1; i >= 1; i--) {
+            var a = cells.get(i - 1);
+            var b = cells.get(i);
+            PipePathPlanner.HorizontalDir dir = PipePathPlanner.HorizontalDir.fromDelta(b.x() - a.x(), b.z() - a.z());
+            if (dir != null) {
+                return dir;
+            }
+        }
+        return null;
+    }
+
+    private static BlockState applyOrientation(BlockState base, PipePathPlanner.OrientedCell oriented) {
+        BlockState out = base;
+        if (out.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            out = out.setValue(BlockStateProperties.HORIZONTAL_FACING, toMcDirection(oriented.facing()));
+        }
+        Property<?> bendProp = out.getBlock().getStateDefinition().getProperty("bend");
+        if (bendProp instanceof EnumProperty<?> enumProp) {
+            out = applyEnumByName(out, enumProp, oriented.bend().serializedName());
+        }
+        return out;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static BlockState applyEnumByName(BlockState state, EnumProperty prop, String name) {
+        Optional value = prop.getValue(name);
+        if (value.isPresent()) {
+            return state.setValue(prop, (Comparable) value.get());
+        }
+        return state;
     }
 }

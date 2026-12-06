@@ -5,6 +5,7 @@ import com.norman.client.history.ClientHistoryEntry;
 import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.tool.ClientBlueprintPreview;
 import com.norman.client.tool.EditorTools;
+import com.norman.openworldeditor.engine.core.camera.CameraSmoothingMath;
 import com.norman.openworldeditor.engine.core.camera.EditorCamera;
 import com.norman.openworldeditor.engine.core.camera.MovementInput;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
@@ -126,6 +127,10 @@ public final class EditorCameraController {
     private static ClientHistoryEntry.CameraPose flightStartPose;
     private static int flightIdleTicks;
     private static final int FLIGHT_COMMIT_IDLE_TICKS = 8;
+    private static final double DOLLY_TAU_SECONDS = 0.045;
+    private static final double MAX_PENDING_DOLLY_BLOCKS = 64.0;
+    private static double pendingDollyBlocks;
+    private static long lastFrameNanos;
 
     private EditorCameraController() {
     }
@@ -146,9 +151,13 @@ public final class EditorCameraController {
         orbiting = false;
         panning = false;
         looking = false;
+        pendingDollyBlocks = 0.0;
+        lastFrameNanos = 0L;
         orbitStartPose = null;
         panStartPose = null;
         lookStartPose = null;
+        pendingDollyBlocks = 0.0;
+        lastFrameNanos = 0L;
         viewMode = pose.viewMode() != null ? pose.viewMode() : ViewMode.PERSPECTIVE;
         EditorCamera camera = EditorViewport.camera();
         camera.setPosition(pose.x(), pose.y(), pose.z());
@@ -162,6 +171,8 @@ public final class EditorCameraController {
             endOrbit();
             endPan();
             endLook();
+            pendingDollyBlocks = 0.0;
+            lastFrameNanos = 0L;
             return;
         }
         EditorCamera camera = EditorViewport.camera();
@@ -186,14 +197,18 @@ public final class EditorCameraController {
         // focused text input means the keys belong to the field, not to the camera.
         boolean screenOpen = client.gui.screen() != null;
         boolean typing = com.norman.client.ldlib.EditorSession.isTextInputFocused();
+        boolean placementEraseModifier = !typing
+                && EditorTools.active() == EditorTools.PLACEMENT
+                && (InputConstants.isKeyDown(client.getWindow(), GLFW.GLFW_KEY_LEFT_CONTROL)
+                        || InputConstants.isKeyDown(client.getWindow(), GLFW.GLFW_KEY_RIGHT_CONTROL));
         Options options = client.options;
         double forward = typing ? 0.0 : axis(client, screenOpen, options.keyUp, GLFW.GLFW_KEY_W)
                 - axis(client, screenOpen, options.keyDown, GLFW.GLFW_KEY_S);
         double strafe = typing ? 0.0 : axis(client, screenOpen, options.keyRight, GLFW.GLFW_KEY_D)
                 - axis(client, screenOpen, options.keyLeft, GLFW.GLFW_KEY_A);
-        double vertical = typing ? 0.0 : axis(client, screenOpen, options.keyJump, GLFW.GLFW_KEY_SPACE)
-                - axis(client, screenOpen, options.keyShift, GLFW.GLFW_KEY_LEFT_SHIFT);
-        boolean sprint = !typing
+        double descend = placementEraseModifier ? 0.0 : axis(client, screenOpen, options.keyShift, GLFW.GLFW_KEY_LEFT_SHIFT);
+        double vertical = typing ? 0.0 : axis(client, screenOpen, options.keyJump, GLFW.GLFW_KEY_SPACE) - descend;
+        boolean sprint = !typing && !placementEraseModifier
                 && axis(client, screenOpen, options.keySprint, GLFW.GLFW_KEY_LEFT_CONTROL) > 0;
         double beforeX = camera.x();
         double beforeY = camera.y();
@@ -296,6 +311,18 @@ public final class EditorCameraController {
         if (panning && !isButtonDown(client, GLFW.GLFW_MOUSE_BUTTON_LEFT)) {
             endPan();
         }
+        long nowNanos = System.nanoTime();
+        double dt = lastFrameNanos == 0L
+                ? 0.016
+                : Math.max(0.0, Math.min(0.05, (nowNanos - lastFrameNanos) / 1.0e9));
+        lastFrameNanos = nowNanos;
+        if (Math.abs(pendingDollyBlocks) > 1.0e-5) {
+            double step = CameraSmoothingMath.consumeBudget(pendingDollyBlocks, dt, DOLLY_TAU_SECONDS);
+            pendingDollyBlocks -= step;
+            applyDollyStep(step);
+        } else {
+            pendingDollyBlocks = 0.0;
+        }
         var window = client.getWindow();
         double mx = client.mouseHandler.getScaledXPos(window);
         double my = client.mouseHandler.getScaledYPos(window);
@@ -330,6 +357,8 @@ public final class EditorCameraController {
         endOrbit();
         endPan();
         endLook();
+        pendingDollyBlocks = 0.0;
+        lastFrameNanos = 0L;
         if (mode == ViewMode.PERSPECTIVE) {
             viewMode = ViewMode.PERSPECTIVE;
             ClientHistoryManager.recordCameraChange(beforePose, capturePose(), "视角 透视");
@@ -367,9 +396,13 @@ public final class EditorCameraController {
         orbitStartPose = null;
         panStartPose = null;
         lookStartPose = null;
+        pendingDollyBlocks = 0.0;
+        lastFrameNanos = 0L;
         orbiting = false;
         panning = false;
         looking = false;
+        pendingDollyBlocks = 0.0;
+        lastFrameNanos = 0L;
     }
 
     /**
@@ -593,13 +626,24 @@ public final class EditorCameraController {
         return handle != 0L && GLFW.glfwGetMouseButton(handle, button) == GLFW.GLFW_PRESS;
     }
 
-    /** Moves the camera along its view direction, in blocks (wheel dolly). */
+    /** Accumulates smooth wheel dolly distance along the view direction. */
     public static void dolly(double blocks) {
-        EditorCamera camera = EditorViewport.camera();
+        if (blocks == 0.0 || !Double.isFinite(blocks)) {
+            return;
+        }
         if (!panning && !orbiting && !looking && flightStartPose == null) {
             flightStartPose = capturePose();
         }
         flightIdleTicks = 0;
+        pendingDollyBlocks = Math.max(-MAX_PENDING_DOLLY_BLOCKS,
+                Math.min(MAX_PENDING_DOLLY_BLOCKS, pendingDollyBlocks + blocks));
+    }
+
+    private static void applyDollyStep(double blocks) {
+        if (blocks == 0.0) {
+            return;
+        }
+        EditorCamera camera = EditorViewport.camera();
         double[] view = camera.viewVector();
         double dx = view[0] * blocks;
         double dy = view[1] * blocks;

@@ -8,6 +8,7 @@ import com.norman.openworldeditor.engine.core.world.PlanarizeOptions;
 import com.norman.openworldeditor.engine.core.world.TerrainPlanarizer;
 import com.norman.openworldeditor.engine.world.compat.ModCompatBridge;
 import com.norman.openworldeditor.engine.world.compat.ModCompatRegistry;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -21,11 +22,15 @@ import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.lighting.LightEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -75,6 +80,7 @@ public final class WorldEditJob {
     private record SparseBlockSpec(
             List<BlockPos> positions,
             BlockState targetState,
+            List<BlockState> perPositionStates,
             CompoundTag compatTag,
             boolean forcePlace) {
     }
@@ -114,6 +120,8 @@ public final class WorldEditJob {
     private final List<BlockPos> sourceWriteOrder = new ArrayList<>();
     private final List<BlockPos> lifecyclePositions = new ArrayList<>();
     private final List<BlockPos> boundaryShellPositions = new ArrayList<>();
+    private final Set<ChunkPos> fastPathChunks = new LinkedHashSet<>();
+    private final Map<ChunkPos, LongOpenHashSet> fastPathLightDirty = new LinkedHashMap<>();
     private final Map<Long, ModCompatBridge.CellChange> compatChanges = new LinkedHashMap<>();
     private final BlockPos.MutableBlockPos scratchPos = new BlockPos.MutableBlockPos();
 
@@ -269,7 +277,53 @@ public final class WorldEditJob {
                 null,
                 null,
                 null,
-                new SparseBlockSpec(List.copyOf(copy), targetState, compatTag == null ? null : compatTag.copy(), forcePlace),
+                new SparseBlockSpec(List.copyOf(copy), targetState, null,
+                        compatTag == null ? null : compatTag.copy(), forcePlace),
+                null,
+                null,
+                false,
+                summary,
+                listener);
+    }
+
+    public static WorldEditJob forSparseMultiStateBlocks(
+            ExecutionContext context,
+            ServerLevel level,
+            List<BlockPos> positions,
+            List<BlockState> perPositionStates,
+            CompoundTag compatTag,
+            boolean forcePlace,
+            String summary,
+            CompletionListener listener) {
+        Objects.requireNonNull(positions, "positions");
+        Objects.requireNonNull(perPositionStates, "perPositionStates");
+        if (positions.isEmpty() || positions.size() != perPositionStates.size()) {
+            throw new IllegalArgumentException("positions and perPositionStates must be non-empty and equal size");
+        }
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        List<BlockPos> copy = new ArrayList<>(positions.size());
+        for (BlockPos p : positions) {
+            BlockPos imm = p.immutable();
+            copy.add(imm);
+            minX = Math.min(minX, imm.getX());
+            minY = Math.min(minY, imm.getY());
+            minZ = Math.min(minZ, imm.getZ());
+            maxX = Math.max(maxX, imm.getX());
+            maxY = Math.max(maxY, imm.getY());
+            maxZ = Math.max(maxZ, imm.getZ());
+        }
+        BlockBox bounds = new BlockBox(minX, minY, minZ, maxX, maxY, maxZ);
+        return new WorldEditJob(
+                context,
+                level,
+                bounds,
+                null,
+                null,
+                null,
+                null,
+                new SparseBlockSpec(List.copyOf(copy), null, List.copyOf(perPositionStates),
+                        compatTag == null ? null : compatTag.copy(), forcePlace),
                 null,
                 null,
                 false,
@@ -752,15 +806,42 @@ public final class WorldEditJob {
 
     private PalettedVolume<BlockState, CompoundTag> composeSparseBlocksAfterVolume() {
         PalettedVolume<BlockState, CompoundTag> out = beforeVolume.copy();
-        BlockState target = sparseBlockSpec.targetState();
+        List<BlockState> perPos = sparseBlockSpec.perPositionStates();
         CompoundTag compat = sparseBlockSpec.compatTag();
         boolean force = sparseBlockSpec.forcePlace();
+        if (perPos != null) {
+            List<BlockPos> origPositions = sparseBlockSpec.positions();
+            for (int i = 0; i < origPositions.size(); i++) {
+                BlockPos pos = origPositions.get(i);
+                if (pos.getY() < box.minY() || pos.getY() > box.maxY()) {
+                    continue;
+                }
+                BlockState target = perPos.get(i);
+                int lx = pos.getX() - box.minX();
+                int ly = pos.getY() - box.minY();
+                int lz = pos.getZ() - box.minZ();
+                BlockState existing = beforeVolume.get(lx, ly, lz);
+                boolean reorientStartWaypoint = (i == 0 && existing.is(target.getBlock()));
+                if (!force && !reorientStartWaypoint && !SoftReplaceableBlocks.isSoftReplaceable(existing)) {
+                    continue;
+                }
+                out.set(lx, ly, lz, target);
+                if (compat != null && !target.isAir()
+                        && (target.hasBlockEntity() || ModCompatRegistry.hasCompatData(compat))) {
+                    out.putBlockEntity(lx, ly, lz, compat.copy());
+                } else {
+                    out.removeBlockEntity(lx, ly, lz);
+                }
+            }
+            return out;
+        }
+        BlockState target = sparseBlockSpec.targetState();
         for (BlockPos pos : writeOrder) {
             int lx = pos.getX() - box.minX();
             int ly = pos.getY() - box.minY();
             int lz = pos.getZ() - box.minZ();
             BlockState existing = beforeVolume.get(lx, ly, lz);
-            if (!force && !existing.isAir()) {
+            if (!force && !SoftReplaceableBlocks.isSoftReplaceable(existing)) {
                 continue;
             }
             out.set(lx, ly, lz, target);
@@ -802,7 +883,7 @@ public final class WorldEditJob {
                             if (!protectAir && stampState.isAir()) {
                                 continue;
                             }
-                            if (!out.get(bx, by, bz).isAir()) {
+                            if (!SoftReplaceableBlocks.isSoftReplaceable(out.get(bx, by, bz))) {
                                 conflict = true;
                                 break;
                             }
@@ -923,6 +1004,7 @@ public final class WorldEditJob {
         if (slicedOut[0]) {
             return false;
         }
+        flushFastPathChunks(level.getChunkSource());
         preparePhaseBShell();
         cursor = 0;
         sourceCursor = 0;
@@ -938,15 +1020,22 @@ public final class WorldEditJob {
             LevelChunk chunk = getLoadedChunk(chunkSource, pos.getX() >> 4, pos.getZ() >> 4);
             BlockState oldState = chunk.getBlockState(pos);
             if (!oldState.isAir() || oldState.hasBlockEntity()) {
-                recordCompatChange(compatChanges, pos, oldState, air, null);
-                if (oldState.hasBlockEntity()) {
-                    chunk.removeBlockEntity(pos);
-                }
-                chunk.setBlockState(pos, air, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
-                chunkSource.blockChanged(pos);
-                affectedBlocks++;
-                if (BlockWriteClassifier.isLifecycleBlock(oldState)) {
-                    lifecyclePositions.add(pos);
+                boolean hasOldBe = oldState.hasBlockEntity()
+                        || chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK) != null;
+                if (isFastPathEligible(oldState, air, hasOldBe, null)) {
+                    writeFastPathBlock(chunkSource, chunk, pos, oldState, air);
+                    affectedBlocks++;
+                } else {
+                    recordCompatChange(compatChanges, pos, oldState, air, null);
+                    if (oldState.hasBlockEntity()) {
+                        chunk.removeBlockEntity(pos);
+                    }
+                    chunk.setBlockState(pos, air, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+                    chunkSource.blockChanged(pos);
+                    affectedBlocks++;
+                    if (BlockWriteClassifier.isLifecycleBlock(oldState)) {
+                        lifecyclePositions.add(pos);
+                    }
                 }
             }
             sourceCursor++;
@@ -1011,32 +1100,37 @@ public final class WorldEditJob {
             }
 
             if (changed) {
-                recordCompatChange(compatChanges, pos, oldState, targetState, targetBeTag);
-                if (hasOldBe) {
-                    chunk.removeBlockEntity(pos);
-                }
-                chunk.setBlockState(pos, targetState, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
-                boolean deferredToCompat = ModCompatRegistry.owns(targetState)
-                        && ModCompatRegistry.hasCompatData(targetBeTag);
-                if (targetState.hasBlockEntity()) {
-                    if (targetBeTag != null && !deferredToCompat) {
-                        BlockEntity restored = BlockEntity.loadStatic(
-                                pos, targetState, targetBeTag.copy(), registries);
-                        if (restored != null) {
-                            chunk.addAndRegisterBlockEntity(restored);
-                            restored.setChanged();
-                        }
-                    } else {
-                        ensureChunkBlockEntity(chunk, pos, targetState);
+                if (isFastPathEligible(oldState, targetState, hasOldBe, targetBeTag)) {
+                    writeFastPathBlock(chunkSource, chunk, pos, oldState, targetState);
+                    affectedBlocks++;
+                } else {
+                    recordCompatChange(compatChanges, pos, oldState, targetState, targetBeTag);
+                    if (hasOldBe) {
+                        chunk.removeBlockEntity(pos);
                     }
-                }
-                chunkSource.blockChanged(pos);
-                affectedBlocks++;
+                    chunk.setBlockState(pos, targetState, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+                    boolean deferredToCompat = ModCompatRegistry.owns(targetState)
+                            && ModCompatRegistry.hasCompatData(targetBeTag);
+                    if (targetState.hasBlockEntity()) {
+                        if (targetBeTag != null && !deferredToCompat) {
+                            BlockEntity restored = BlockEntity.loadStatic(
+                                    pos, targetState, targetBeTag.copy(), registries);
+                            if (restored != null) {
+                                chunk.addAndRegisterBlockEntity(restored);
+                                restored.setChanged();
+                            }
+                        } else {
+                            ensureChunkBlockEntity(chunk, pos, targetState);
+                        }
+                    }
+                    chunkSource.blockChanged(pos);
+                    affectedBlocks++;
 
-                if (BlockWriteClassifier.isLifecycleBlock(oldState)
-                        || BlockWriteClassifier.isLifecycleBlock(targetState)
-                        || targetBeTag != null) {
-                    lifecyclePositions.add(pos);
+                    if (BlockWriteClassifier.isLifecycleBlock(oldState)
+                            || BlockWriteClassifier.isLifecycleBlock(targetState)
+                            || targetBeTag != null) {
+                        lifecyclePositions.add(pos);
+                    }
                 }
             } else if (BlockWriteClassifier.isLifecycleBlock(targetState)) {
                 if (ModCompatRegistry.owns(targetState) && isTargetedPasteCell(lx, ly, lz, inClearedSource)) {
@@ -1092,6 +1186,17 @@ public final class WorldEditJob {
         CompoundTag oldTag = snapshot.blockEntity(lx, ly, lz);
         LevelChunk chunk = getLoadedChunk(chunkSource, pos.getX() >> 4, pos.getZ() >> 4);
         BlockState liveState = chunk.getBlockState(pos);
+        boolean hasLiveBe = liveState.hasBlockEntity()
+                || chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK) != null;
+        if (isFastPathEligible(liveState, oldState, hasLiveBe, oldTag)) {
+            if (liveState != oldState) {
+                writeFastPathBlock(chunkSource, chunk, pos, liveState, oldState);
+            }
+            if (collectLifecycle) {
+                affectedBlocks++;
+            }
+            return;
+        }
         if (changeSink != null && (liveState != oldState || liveState.hasBlockEntity() || oldTag != null
                 || ModCompatRegistry.owns(liveState) || ModCompatRegistry.owns(oldState))) {
             recordCompatChange(changeSink, pos, liveState, oldState, oldTag);
@@ -1121,6 +1226,55 @@ public final class WorldEditJob {
                 lifecyclePositions.add(pos);
             }
         }
+    }
+
+    private static boolean isFastPathEligible(
+            BlockState oldState,
+            BlockState targetState,
+            boolean hasOldBe,
+            CompoundTag targetBeTag) {
+        return !hasOldBe
+                && targetBeTag == null
+                && BlockWriteClassifier.isOrdinaryBlock(oldState)
+                && BlockWriteClassifier.isOrdinaryBlock(targetState);
+    }
+
+    private void writeFastPathBlock(
+            ServerChunkCache chunkSource,
+            LevelChunk chunk,
+            BlockPos pos,
+            BlockState oldState,
+            BlockState targetState) {
+        int sectionIdx = chunk.getSectionIndex(pos.getY());
+        LevelChunkSection section = chunk.getSection(sectionIdx);
+        section.setBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15, targetState, false);
+        ChunkPos cp = chunk.getPos();
+        fastPathChunks.add(cp);
+        if (LightEngine.hasDifferentLightProperties(oldState, targetState)) {
+            fastPathLightDirty.computeIfAbsent(cp, ignored -> new LongOpenHashSet()).add(pos.asLong());
+        }
+    }
+
+    private void flushFastPathChunks(ServerChunkCache chunkSource) {
+        if (fastPathChunks.isEmpty()) {
+            return;
+        }
+        List<ChunkPos> chunks = new ArrayList<>(fastPathChunks);
+        fastPathChunks.clear();
+        Map<ChunkPos, LongOpenHashSet> dirtyCopy = new LinkedHashMap<>(fastPathLightDirty);
+        fastPathLightDirty.clear();
+        EnumSet<Heightmap.Types> heightmaps = EnumSet.of(
+                Heightmap.Types.MOTION_BLOCKING,
+                Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                Heightmap.Types.OCEAN_FLOOR,
+                Heightmap.Types.WORLD_SURFACE);
+        for (ChunkPos cp : chunks) {
+            LevelChunk chunk = getLoadedChunk(chunkSource, cp.x(), cp.z());
+            Heightmap.primeHeightmaps(chunk, heightmaps);
+            chunk.markUnsaved();
+            chunk.initializeLightSources();
+        }
+        ChunkLightSyncScheduler.enqueue(level, chunks, dirtyCopy);
     }
 
     private static void ensureChunkBlockEntity(LevelChunk chunk, BlockPos pos, BlockState state) {
@@ -1430,6 +1584,7 @@ public final class WorldEditJob {
                                 clearSourceBox, sourceBeforeVolume, false, rollbackChanges);
                     }
                 }
+                flushFastPathChunks(chunkSource);
             });
             if (!rollbackChanges.isEmpty()) {
                 EditorTransactionContext.runPhaseB(() -> publishCompatAndModdedLifecycle(rollbackChanges.values()));

@@ -11,6 +11,7 @@ import com.norman.openworldeditor.engine.core.selection.SelectionLimits;
 import com.norman.openworldeditor.engine.core.world.FoundationFillMode;
 import com.norman.openworldeditor.engine.core.world.PlanarizeOptions;
 import com.norman.openworldeditor.network.protocol.ClientSelectionState;
+import com.norman.openworldeditor.network.protocol.DatumStatePayload;
 import com.norman.openworldeditor.network.protocol.SelectionStatePayload;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -82,7 +83,12 @@ public final class FoundationTool implements EditorTool {
         if (visible) {
             ensureDatumInitialized(client);
         }
-        gridVisible = visible;
+        if (gridVisible != visible) {
+            gridVisible = visible;
+            if (datumInitialized) {
+                EditorClientNetwork.sendUpdateDatum(datumY, gridVisible);
+            }
+        }
     }
 
     public void toggleGridVisible(Minecraft client) {
@@ -165,6 +171,21 @@ public final class FoundationTool implements EditorTool {
         return hoveredPickBlock;
     }
 
+    /** Applies the authoritative save-global datum plane state received from the server. */
+    public void applyServerDatumState(Minecraft client, DatumStatePayload payload) {
+        if (payload == null) {
+            return;
+        }
+        if (payload.initialized()) {
+            datumY = clampY(client, payload.datumY());
+            gridVisible = payload.gridVisible();
+            datumInitialized = true;
+        } else {
+            datumInitialized = false;
+            gridVisible = false;
+        }
+    }
+
     /** Lazily seeds {@code datumY} from the active selection floor or below the viewport camera. */
     public void ensureDatumInitialized(Minecraft client) {
         if (datumInitialized || client == null || client.level == null) {
@@ -178,11 +199,17 @@ public final class FoundationTool implements EditorTool {
         }
         datumInitialized = true;
         gridVisible = true;
+        EditorClientNetwork.sendUpdateDatum(datumY, gridVisible);
     }
 
     public void setDatumY(Minecraft client, int y) {
-        datumY = clampY(client, y);
+        int clamped = clampY(client, y);
+        boolean changed = !datumInitialized || datumY != clamped;
+        datumY = clamped;
         datumInitialized = true;
+        if (changed) {
+            EditorClientNetwork.sendUpdateDatum(datumY, gridVisible);
+        }
     }
 
     public void nudgeDatumY(Minecraft client, int delta) {
@@ -259,6 +286,11 @@ public final class FoundationTool implements EditorTool {
     }
 
     public void resetSessionState() {
+        onDeactivate();
+    }
+
+    /** Clears save-scoped datum state when disconnecting or switching worlds/dimensions. */
+    public void resetWorldState() {
         onDeactivate();
         datumInitialized = false;
         gridVisible = false;
@@ -372,23 +404,33 @@ public final class FoundationTool implements EditorTool {
             return;
         }
 
-        if (client.player != null) {
-            String msg = clamped
-                    ? "视野绿网体积较大，已自动钳位至 " + region.sizeX() + "×" + region.sizeZ() + " 执行平整 (Y=" + datumY + ")"
-                    : "正在平整视野绿网 " + region.sizeX() + "×" + region.sizeZ() + " (Y=" + datumY + ")";
-            client.player.sendOverlayMessage(Component.literal(msg));
+        final boolean wasClamped = clamped;
+        Runnable dispatch = () -> {
+            if (ClientHistoryManager.isServerBusy()) {
+                return;
+            }
+            if (client.player != null) {
+                String msg = wasClamped
+                        ? "视野绿网体积较大，已自动钳位至 " + region.sizeX() + "×" + region.sizeZ() + " 执行平整 (Y=" + datumY + ")"
+                        : "正在平整视野绿网 " + region.sizeX() + "×" + region.sizeZ() + " (Y=" + datumY + ")";
+                client.player.sendOverlayMessage(Component.literal(msg));
+            }
+            PlanarizeOptions options = new PlanarizeOptions(
+                    datumY,
+                    fillMode,
+                    pillarSpacing,
+                    clearAbove,
+                    fillBelow,
+                    protectStructures,
+                    true);
+            ClientHistoryManager.markServerRequestStarted();
+            EditorClientNetwork.sendPlanarize(region, ClientBlockPalette.selectedId(), options);
+        };
+        if (fillBelow) {
+            ClientBlockPalette.confirmIfHighRisk("一键平整视野绿网", foundationState, dispatch);
+        } else {
+            dispatch.run();
         }
-
-        PlanarizeOptions options = new PlanarizeOptions(
-                datumY,
-                fillMode,
-                pillarSpacing,
-                clearAbove,
-                fillBelow,
-                protectStructures,
-                true);
-        ClientHistoryManager.markServerRequestStarted();
-        EditorClientNetwork.sendPlanarize(region, ClientBlockPalette.selectedId(), options);
     }
 
     /** Validates options and dispatches a 2PC {@code PlanarizePayload} to the server. */
@@ -440,16 +482,26 @@ public final class FoundationTool implements EditorTool {
             return;
         }
 
-        PlanarizeOptions options = new PlanarizeOptions(
-                datumY,
-                fillMode,
-                pillarSpacing,
-                clearAbove,
-                fillBelow,
-                protectStructures,
-                true);
-        ClientHistoryManager.markServerRequestStarted();
-        EditorClientNetwork.sendPlanarize(region, ClientBlockPalette.selectedId(), options);
+        Runnable dispatch = () -> {
+            if (ClientHistoryManager.isServerBusy()) {
+                return;
+            }
+            PlanarizeOptions options = new PlanarizeOptions(
+                    datumY,
+                    fillMode,
+                    pillarSpacing,
+                    clearAbove,
+                    fillBelow,
+                    protectStructures,
+                    true);
+            ClientHistoryManager.markServerRequestStarted();
+            EditorClientNetwork.sendPlanarize(region, ClientBlockPalette.selectedId(), options);
+        };
+        if (fillBelow) {
+            ClientBlockPalette.confirmIfHighRisk("平整当前选区", foundationState, dispatch);
+        } else {
+            dispatch.run();
+        }
     }
 
     private static BlockBox activeBox() {

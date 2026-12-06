@@ -4,21 +4,29 @@ import com.lowdragmc.lowdraglib2.editor.ui.Editor;
 import com.lowdragmc.lowdraglib2.editor.ui.SplittableWindow;
 import com.lowdragmc.lowdraglib2.editor.ui.View;
 import com.lowdragmc.lowdraglib2.editor.ui.ViewContainer;
+import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
 import com.lowdragmc.lowdraglib2.gui.util.TreeBuilder;
 import com.norman.client.history.ClientHistoryManager;
 import com.norman.client.ldlib.ui.AxiomTheme;
 import com.norman.client.ldlib.ui.CameraView;
+import com.norman.client.ldlib.ui.FloatingBlockLibraryWindow;
+import com.norman.client.ldlib.ui.MachineTelemetryWindow;
+import com.norman.client.ldlib.ui.MassiveHotbarPanel;
 import com.norman.client.ldlib.ui.SimpleMenuTab;
 import com.norman.client.ldlib.ui.StatusBarView;
 import com.norman.client.ldlib.ui.ToolBarView;
 import com.norman.client.tool.ClientBlockPalette;
 import com.norman.client.tool.ClientBlueprintPreview;
+import com.norman.client.tool.ClientTelemetryManager;
 import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -41,7 +49,15 @@ public class ViewportEditor extends Editor {
             (100.0f - LEFT_PERCENT - RIGHT_PERCENT) / (100.0f - LEFT_PERCENT) * 100.0f;
     private static final float STATUS_PERCENT = 3.0f;
 
+    private static boolean hotbarDetached;
+    private static float floatingHotbarLeft = 140.0f;
+    private static float floatingHotbarTop = 180.0f;
+
     private CameraView cameraView;
+    private MassiveHotbarPanel dockedHotbar;
+    private FloatingBlockLibraryWindow floatingHotbar;
+    private final Map<BlockPos, MachineTelemetryWindow> telemetryWindows = new LinkedHashMap<>();
+    private int shownTelemetryVersion = -1;
 
     public ViewportEditor() {
         super();
@@ -53,14 +69,76 @@ public class ViewportEditor extends Editor {
         addPane(leftWindow.getLeftTop(), new ToolBarView());
         addPane(rightWindow.getRightTop(), cameraView);
         addPane(bottomWindow.getLeftTop(), new StatusBarView());
+
+        this.floatingHotbar = new FloatingBlockLibraryWindow(
+                floatingHotbarLeft,
+                floatingHotbarTop,
+                () -> setHotbarDetached(false),
+                (x, y) -> {
+                    floatingHotbarLeft = x;
+                    floatingHotbarTop = y;
+                });
+        addChildren(floatingHotbar);
+        setHotbarDetached(hotbarDetached);
+        syncTelemetryWindows();
+        addEventListener(UIEvents.TICK, e -> syncTelemetryWindows());
     }
 
-    private static View viewportView() {
+    private void syncTelemetryWindows() {
+        int ver = ClientTelemetryManager.uiVersion();
+        if (ver == shownTelemetryVersion) {
+            return;
+        }
+        shownTelemetryVersion = ver;
+        var entries = ClientTelemetryManager.entries();
+        var activeKeys = new java.util.HashSet<BlockPos>();
+        for (var entry : entries) {
+            activeKeys.add(entry.pos);
+            MachineTelemetryWindow win = telemetryWindows.get(entry.pos);
+            if (win == null) {
+                win = new MachineTelemetryWindow(entry);
+                telemetryWindows.put(entry.pos, win);
+                addChildren(win);
+            } else {
+                win.refreshIfNeeded(entry, ver);
+            }
+        }
+        var it = telemetryWindows.entrySet().iterator();
+        while (it.hasNext()) {
+            var e = it.next();
+            if (!activeKeys.contains(e.getKey())) {
+                removeChild(e.getValue());
+                it.remove();
+            }
+        }
+    }
+
+    public void setHotbarDetached(boolean detached) {
+        hotbarDetached = detached;
+        if (dockedHotbar != null) {
+            dockedHotbar.setDisplay(!detached);
+            if (!detached) {
+                dockedHotbar.forceSync();
+            }
+        }
+        if (floatingHotbar != null) {
+            floatingHotbar.setDisplay(detached);
+            if (detached) {
+                floatingHotbar.forceSync();
+            }
+        }
+    }
+
+    private View viewportView() {
         var view = new View("view.openworldeditor.viewport");
         // Rendered against the game window's dimensions; tearing it into an OS window would break
         // the mouse-to-view mapping (see View#isFloatable).
         view.setFloatable(false);
-        view.addChildren(new ViewportElement());
+        view.layout(layout -> layout.flexDirection(dev.vfyjxf.taffy.style.FlexDirection.COLUMN));
+        var viewportElement = new ViewportElement();
+        viewportElement.layout(layout -> layout.widthPercent(100).flex(1));
+        this.dockedHotbar = new MassiveHotbarPanel(() -> setHotbarDetached(true));
+        view.addChildren(viewportElement, dockedHotbar);
         return view;
     }
 
@@ -178,6 +256,8 @@ public class ViewportEditor extends Editor {
                     () -> EditorCameraController.setViewMode(EditorCameraController.ViewMode.RIGHT));
             menu.leaf(Component.literal("显示 / 隐藏基准平面"),
                     () -> EditorTools.FOUNDATION.toggleGridVisible(Minecraft.getInstance()));
+            menu.leaf(Component.literal("方块栏：停靠 / 独立窗口"),
+                    () -> setHotbarDetached(!hotbarDetached));
         });
         addMenu(Component.literal("工具"), menu -> {
             menu.leaf(Component.literal("相机移动 (1)"), () -> EditorTools.select(EditorTools.CAMERA_MOVE));
@@ -185,6 +265,7 @@ public class ViewportEditor extends Editor {
             menu.leaf(Component.literal("基准地基工具 (3)"), () -> EditorTools.select(EditorTools.FOUNDATION));
             menu.leaf(Component.literal("放置工具 (4)"), () -> EditorTools.select(EditorTools.PLACEMENT));
             menu.leaf(Component.literal("铺线工具 (5)"), () -> EditorTools.select(EditorTools.PIPE_ROUTE));
+            menu.leaf(Component.literal("单方块/机器选择工具 (6)"), () -> EditorTools.select(EditorTools.INSPECT_SELECT));
         });
         addMenu(Component.literal("帮助"), menu ->
                 menu.disabledLeaf(Component.literal("OpenWorldEditor 26.2 · LDLib2")));

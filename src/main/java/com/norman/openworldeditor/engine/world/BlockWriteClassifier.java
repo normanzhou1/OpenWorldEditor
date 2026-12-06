@@ -1,5 +1,6 @@
 package com.norman.openworldeditor.engine.world;
 
+import com.norman.openworldeditor.engine.world.compat.ModCompatRegistry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.block.BaseRailBlock;
 import net.minecraft.world.level.block.BedBlock;
@@ -111,5 +112,44 @@ public final class BlockWriteClassifier {
                 || block instanceof CarpetBlock
                 || block instanceof VegetationBlock
                 || block instanceof VineBlock;
+    }
+
+    /**
+     * True when {@code state} is a simple, non-lifecycle, non-fluid, non-physics-fragile,
+     * non-mod-compat block that can use the ultra-fast chunk-section fill path and does not
+     * require a high-risk confirmation prompt.
+     */
+    public static boolean isOrdinaryBlock(BlockState state) {
+        if (state == null || state.isAir()) {
+            return true;
+        }
+        return !isLifecycleBlock(state)
+                && !isPhysicsFragile(state)
+                && state.getFluidState().isEmpty()
+                && !ModCompatRegistry.owns(state)
+                && !ModCompatRegistry.isRelevant(state);
+    }
+
+    /** Human-readable Chinese reason why {@code state} is classified as non-ordinary / high-risk. */
+    public static String describeRiskReason(BlockState state) {
+        if (state == null || state.isAir()) {
+            return "普通方块";
+        }
+        if (state.hasBlockEntity() || state.getBlock() instanceof EntityBlock) {
+            return "方块实体 / 机器容器（大范围写入可能导致卡顿或掉落物/数据异常）";
+        }
+        if (!state.getFluidState().isEmpty() || state.getBlock() instanceof LiquidBlock) {
+            return "流体方块（可能引发大面积流动、光照与区块更新开销）";
+        }
+        if (ModCompatRegistry.owns(state) || ModCompatRegistry.isRelevant(state) || isModdedBlock(state)) {
+            return "模组联动 / 特殊连接方块（可能触发拓扑与网络重建）";
+        }
+        if (isConnectingBlock(state)) {
+            return "连接 / 红石 / 状态联动方块（需要邻接形状与信号刷新）";
+        }
+        if (isPhysicsFragile(state)) {
+            return "受重力或附着物理影响的方块（可能大面积掉落或破碎）";
+        }
+        return "非普通方块";
     }
 }

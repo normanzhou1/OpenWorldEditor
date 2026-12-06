@@ -1,5 +1,6 @@
 package com.norman.openworldeditor.network;
 
+import com.norman.openworldeditor.engine.core.blueprint.BlockStateId;
 import com.norman.openworldeditor.engine.core.blueprint.Blueprint;
 import com.norman.openworldeditor.engine.core.blueprint.BlueprintCodec;
 import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
@@ -14,9 +15,11 @@ import com.norman.openworldeditor.engine.world.BlockEditRecord;
 import com.norman.openworldeditor.engine.world.BlockStateCodecHelper;
 import com.norman.openworldeditor.engine.world.BlockStateTransformHelper;
 import com.norman.openworldeditor.engine.world.EditTaskScheduler;
+import com.norman.openworldeditor.engine.world.FoundationDatumSavedData;
 import com.norman.openworldeditor.engine.world.NbtSanitizer;
 import com.norman.openworldeditor.engine.world.ServerClipboardStore;
 import com.norman.openworldeditor.engine.world.ServerHistoryStore;
+import com.norman.openworldeditor.engine.world.ServerTelemetryManager;
 import com.norman.openworldeditor.engine.world.WorldEditJob;
 import com.norman.openworldeditor.engine.world.compat.ModCompatRegistry;
 import com.norman.openworldeditor.network.protocol.BlockEditResultPayload;
@@ -25,25 +28,34 @@ import com.norman.openworldeditor.network.protocol.ClientEditorState;
 import com.norman.openworldeditor.network.protocol.ClientSelectionState;
 import com.norman.openworldeditor.network.protocol.ClipboardCapturePayload;
 import com.norman.openworldeditor.network.protocol.ClipboardSyncPayload;
+import com.norman.openworldeditor.network.protocol.DatumStatePayload;
+import com.norman.openworldeditor.network.protocol.EditorInventoryActionPayload;
 import com.norman.openworldeditor.network.protocol.EditorProtocol;
 import com.norman.openworldeditor.network.protocol.EditorStatePayload;
 import com.norman.openworldeditor.network.protocol.EnterEditorPayload;
 import com.norman.openworldeditor.network.protocol.ExitEditorPayload;
 import com.norman.openworldeditor.network.protocol.FillSelectionPayload;
 import com.norman.openworldeditor.network.protocol.HistoryReplayPayload;
+import com.norman.openworldeditor.network.protocol.MachineTelemetryPayload;
+import com.norman.openworldeditor.network.protocol.OpenMachineGuiPayload;
 import com.norman.openworldeditor.network.protocol.PasteClipboardPayload;
 import com.norman.openworldeditor.network.protocol.PlaceBlueprintStrokePayload;
 import com.norman.openworldeditor.network.protocol.PlaceBlocksPayload;
+import com.norman.openworldeditor.network.protocol.PlaceRoutePayload;
 import com.norman.openworldeditor.network.protocol.PlanarizePayload;
+import com.norman.openworldeditor.network.protocol.ResumeEditorAfterGuiPayload;
 import com.norman.openworldeditor.network.protocol.SelectionBoxPayload;
 import com.norman.openworldeditor.network.protocol.SelectionCornerPayload;
 import com.norman.openworldeditor.network.protocol.SelectionStatePayload;
+import com.norman.openworldeditor.network.protocol.SubscribeTelemetryPayload;
+import com.norman.openworldeditor.network.protocol.UpdateDatumPayload;
 import com.norman.openworldeditor.network.protocol.UploadBlueprintPayload;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -92,6 +104,8 @@ public final class NeoForgeNetwork {
     private static volatile Consumer<SelectionStatePayload> clientSelectionStateListener;
     private static volatile Consumer<BlockEditResultPayload> clientBlockEditListener;
     private static volatile Consumer<ClipboardSyncPayload> clientClipboardSyncListener;
+    private static volatile Consumer<DatumStatePayload> clientDatumStateListener;
+    private static volatile Consumer<MachineTelemetryPayload> clientMachineTelemetryListener;
 
     private NeoForgeNetwork() {
     }
@@ -114,6 +128,16 @@ public final class NeoForgeNetwork {
     /** Attaches the client-side callback invoked when {@link ClipboardSyncPayload} chunks arrive. */
     public static void setClientClipboardSyncListener(Consumer<ClipboardSyncPayload> listener) {
         clientClipboardSyncListener = listener;
+    }
+
+    /** Attaches the client-side callback invoked when {@link DatumStatePayload} arrives. */
+    public static void setClientDatumStateListener(Consumer<DatumStatePayload> listener) {
+        clientDatumStateListener = listener;
+    }
+
+    /** Attaches the client-side callback invoked when {@link MachineTelemetryPayload} arrives. */
+    public static void setClientMachineTelemetryListener(Consumer<MachineTelemetryPayload> listener) {
+        clientMachineTelemetryListener = listener;
     }
 
     public static void clearPlayerTransfers(UUID playerId) {
@@ -152,8 +176,20 @@ public final class NeoForgeNetwork {
                 (payload, context) -> context.enqueueWork(() -> handleUploadBlueprint(context, payload)));
         registrar.playToServer(PlaceBlocksPayload.TYPE, PlaceBlocksPayload.CODEC,
                 (payload, context) -> context.enqueueWork(() -> handlePlaceBlocks(context, payload)));
+        registrar.playToServer(PlaceRoutePayload.TYPE, PlaceRoutePayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> handlePlaceRoute(context, payload)));
         registrar.playToServer(PlaceBlueprintStrokePayload.TYPE, PlaceBlueprintStrokePayload.CODEC,
                 (payload, context) -> context.enqueueWork(() -> handlePlaceBlueprintStroke(context, payload)));
+        registrar.playToServer(UpdateDatumPayload.TYPE, UpdateDatumPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> handleUpdateDatum(context, payload)));
+        registrar.playToServer(SubscribeTelemetryPayload.TYPE, SubscribeTelemetryPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> handleSubscribeTelemetry(context, payload)));
+        registrar.playToServer(OpenMachineGuiPayload.TYPE, OpenMachineGuiPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> handleOpenMachineGui(context, payload)));
+        registrar.playToServer(ResumeEditorAfterGuiPayload.TYPE, ResumeEditorAfterGuiPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> handleResumeEditorAfterGui(context)));
+        registrar.playToServer(EditorInventoryActionPayload.TYPE, EditorInventoryActionPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> handleEditorInventoryAction(context, payload)));
 
         registrar.playToClient(EditorStatePayload.TYPE, EditorStatePayload.CODEC,
                 (payload, context) -> context.enqueueWork(() -> handleClientEditorState(payload)));
@@ -163,6 +199,10 @@ public final class NeoForgeNetwork {
                 (payload, context) -> context.enqueueWork(() -> handleClientBlockEditResult(payload)));
         registrar.playToClient(ClipboardSyncPayload.TYPE, ClipboardSyncPayload.CODEC,
                 (payload, context) -> context.enqueueWork(() -> handleClientClipboardSync(payload)));
+        registrar.playToClient(DatumStatePayload.TYPE, DatumStatePayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> handleClientDatumState(payload)));
+        registrar.playToClient(MachineTelemetryPayload.TYPE, MachineTelemetryPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> handleClientMachineTelemetry(payload)));
 
         LOGGER.info("Editor protocol v{} payloads registered", EditorProtocol.VERSION);
     }
@@ -200,6 +240,20 @@ public final class NeoForgeNetwork {
         }
     }
 
+    private static void handleClientDatumState(DatumStatePayload payload) {
+        Consumer<DatumStatePayload> listener = clientDatumStateListener;
+        if (listener != null) {
+            listener.accept(payload);
+        }
+    }
+
+    private static void handleClientMachineTelemetry(MachineTelemetryPayload payload) {
+        Consumer<MachineTelemetryPayload> listener = clientMachineTelemetryListener;
+        if (listener != null) {
+            listener.accept(payload);
+        }
+    }
+
     private static void handleEnter(IPayloadContext context, EnterEditorPayload payload) {
         if (!(context.player() instanceof ServerPlayer player)) {
             return;
@@ -225,15 +279,128 @@ public final class NeoForgeNetwork {
         LOGGER.info("Editor session opened for {} in {}", player.getUUID(), session.dimension());
         PacketDistributor.sendToPlayer(player, EditorStatePayload.active(session.dimension()));
         PacketDistributor.sendToPlayer(player, currentSelectionPayload(session));
+        FoundationDatumSavedData datumData = FoundationDatumSavedData.get(player.level());
+        PacketDistributor.sendToPlayer(player, new DatumStatePayload(
+                datumData.isInitialized(), datumData.datumY(), datumData.isGridVisible()));
+    }
+
+    private static void handleUpdateDatum(IPayloadContext context, UpdateDatumPayload payload) {
+        if (!(context.player() instanceof ServerPlayer player)) {
+            return;
+        }
+        MinecraftServer server = player.level().getServer();
+        if (server == null || requireActiveSession(player, server) == null) {
+            return;
+        }
+        ServerLevel level = player.level();
+        int clampedY = Math.max(level.getMinY(), Math.min(level.getMaxY(), payload.datumY()));
+        FoundationDatumSavedData data = FoundationDatumSavedData.get(level);
+        data.update(clampedY, payload.gridVisible());
+        DatumStatePayload state = new DatumStatePayload(true, clampedY, payload.gridVisible());
+        for (ServerPlayer p : level.players()) {
+            if (ServerEditorSessions.registry().find(p.getUUID()).isPresent()) {
+                PacketDistributor.sendToPlayer(p, state);
+            }
+        }
     }
 
     private static void handleExit(IPayloadContext context) {
         if (!(context.player() instanceof ServerPlayer player)) {
             return;
         }
+        ServerEditorSessions.restoreAnchor(player);
+        ServerTelemetryManager.clearPlayer(player.getUUID());
         boolean closed = ServerEditorSessions.close(player.getUUID(), player.level().getServer());
         LOGGER.info("Editor session closed for {} (was open: {})", player.getUUID(), closed);
         sendInactive(player);
+    }
+
+    private static void handleSubscribeTelemetry(IPayloadContext context, SubscribeTelemetryPayload payload) {
+        if (!(context.player() instanceof ServerPlayer player)) {
+            return;
+        }
+        MinecraftServer server = player.level().getServer();
+        if (server == null || requireActiveSession(player, server) == null) {
+            return;
+        }
+        if (payload.clearAll()) {
+            ServerTelemetryManager.clearPlayer(player.getUUID());
+            return;
+        }
+        BlockPos pos = new BlockPos(payload.x(), payload.y(), payload.z());
+        if (payload.subscribe()) {
+            ServerTelemetryManager.subscribe(player, pos);
+        } else {
+            ServerTelemetryManager.unsubscribe(player.getUUID(), pos);
+        }
+    }
+
+    private static void handleOpenMachineGui(IPayloadContext context, OpenMachineGuiPayload payload) {
+        if (!(context.player() instanceof ServerPlayer player)) {
+            return;
+        }
+        MinecraftServer server = player.level().getServer();
+        if (server == null || requireActiveSession(player, server) == null) {
+            return;
+        }
+        ServerEditorSessions.openMachineGuiAnchored(player, new BlockPos(payload.x(), payload.y(), payload.z()));
+    }
+
+    private static void handleResumeEditorAfterGui(IPayloadContext context) {
+        if (!(context.player() instanceof ServerPlayer player)) {
+            return;
+        }
+        ServerEditorSessions.restoreAnchor(player);
+    }
+
+    private static void handleEditorInventoryAction(IPayloadContext context, EditorInventoryActionPayload payload) {
+        if (!(context.player() instanceof ServerPlayer player)) {
+            return;
+        }
+        MinecraftServer server = player.level().getServer();
+        if (server == null || requireActiveSession(player, server) == null || !player.isCreative()) {
+            return;
+        }
+        var inv = player.getInventory();
+        switch (payload.action()) {
+            case GIVE_ITEM -> {
+                ItemStack copy = payload.stack().copy();
+                if (copy.isEmpty()) {
+                    return;
+                }
+                copy.setCount(Math.max(1, Math.min(copy.getMaxStackSize(), copy.getCount())));
+                if (!inv.add(copy)) {
+                    int target = (payload.slotA() >= 0 && payload.slotA() < 36) ? payload.slotA() : 0;
+                    inv.setItem(target, copy);
+                }
+            }
+            case SET_SLOT -> {
+                if (payload.slotA() >= 0 && payload.slotA() < 36) {
+                    inv.setItem(payload.slotA(), payload.stack().copy());
+                }
+            }
+            case SWAP_SLOTS -> {
+                int a = payload.slotA();
+                int b = payload.slotB();
+                if (a >= 0 && a < 36 && b >= 0 && b < 36 && a != b) {
+                    ItemStack stackA = inv.getItem(a).copy();
+                    ItemStack stackB = inv.getItem(b).copy();
+                    inv.setItem(a, stackB);
+                    inv.setItem(b, stackA);
+                }
+            }
+            case CLEAR_SLOT -> {
+                if (payload.slotA() >= 0 && payload.slotA() < 36) {
+                    inv.setItem(payload.slotA(), ItemStack.EMPTY);
+                }
+            }
+            case CLEAR_BACKPACK -> {
+                for (int i = 0; i < 36; i++) {
+                    inv.setItem(i, ItemStack.EMPTY);
+                }
+            }
+        }
+        player.inventoryMenu.broadcastChanges();
     }
 
     private static void handleSelectionCorner(IPayloadContext context, SelectionCornerPayload payload) {
@@ -724,12 +891,31 @@ public final class NeoForgeNetwork {
             return;
         }
         long[] packed = payload.packedPositions();
+        BlockState targetState = resolved.get();
         List<BlockPos> positions = new ArrayList<>(packed.length);
+        if (targetState.isAir() && payload.forcePlace()) {
+            java.util.LinkedHashSet<BlockPos> expanded = new java.util.LinkedHashSet<>(packed.length);
+            ServerLevel serverLevel = player.level();
+            for (long p : packed) {
+                BlockPos pos = BlockPos.of(p);
+                if (serverLevel.hasChunkAt(pos)) {
+                    BlockState liveState = serverLevel.getBlockState(pos);
+                    if (!liveState.isAir()) {
+                        expanded.addAll(ModCompatRegistry.resolveWholeStructurePositions(serverLevel, pos, liveState));
+                        continue;
+                    }
+                }
+                expanded.add(pos);
+            }
+            positions.addAll(expanded);
+        } else {
+            for (long p : packed) {
+                positions.add(BlockPos.of(p));
+            }
+        }
         int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
         int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
-        for (long p : packed) {
-            BlockPos pos = BlockPos.of(p);
-            positions.add(pos);
+        for (BlockPos pos : positions) {
             minX = Math.min(minX, pos.getX());
             minY = Math.min(minY, pos.getY());
             minZ = Math.min(minZ, pos.getZ());
@@ -746,7 +932,6 @@ public final class NeoForgeNetwork {
                 return;
             }
         }
-        BlockState targetState = resolved.get();
         Optional<String> compatRefusal = ModCompatRegistry.validateFillTarget(targetState, bounds);
         if (compatRefusal.isPresent()) {
             PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
@@ -771,6 +956,87 @@ public final class NeoForgeNetwork {
         ExecutionContext execCtx = ExecutionContext.creative(player.getUUID());
         EditTaskScheduler.enqueueSparseBlocks(
                 execCtx, player.level(), positions, targetState, compatTag, payload.forcePlace(), summary,
+                (success, txId, affected, approxBytes, message) ->
+                        PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                                txId, success, false, affected, approxBytes, message)));
+    }
+
+    private static void handlePlaceRoute(IPayloadContext context, PlaceRoutePayload payload) {
+        if (!(context.player() instanceof ServerPlayer player)) {
+            return;
+        }
+        MinecraftServer server = player.level().getServer();
+        if (server == null) {
+            return;
+        }
+        EditorSession session = requireActiveSession(player, server);
+        if (session == null || !ServerEditorSessions.mayEdit(player)) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, "Editor session or permission invalid"));
+            return;
+        }
+        List<BlockStateId> rawPalette = payload.palette();
+        List<BlockState> resolvedPalette = new ArrayList<>(rawPalette.size());
+        for (BlockStateId id : rawPalette) {
+            Optional<BlockState> resolved = BlockStateCodecHelper.fromBlockStateId(id);
+            if (resolved.isEmpty()) {
+                PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                        0L, false, false, 0, 0L, "Unknown block id: " + id.id()));
+                return;
+            }
+            resolvedPalette.add(resolved.get());
+        }
+        long[] packed = payload.packedPositions();
+        int[] indices = payload.stateIndices();
+        List<BlockPos> positions = new ArrayList<>(packed.length);
+        List<BlockState> perPositionStates = new ArrayList<>(packed.length);
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        for (int i = 0; i < packed.length; i++) {
+            BlockPos pos = BlockPos.of(packed[i]);
+            positions.add(pos);
+            perPositionStates.add(resolvedPalette.get(indices[i]));
+            minX = Math.min(minX, pos.getX());
+            minY = Math.min(minY, pos.getY());
+            minZ = Math.min(minZ, pos.getZ());
+            maxX = Math.max(maxX, pos.getX());
+            maxY = Math.max(maxY, pos.getY());
+            maxZ = Math.max(maxZ, pos.getZ());
+        }
+        BlockBox bounds = new BlockBox(minX, minY, minZ, maxX, maxY, maxZ);
+        if (bounds.volume() <= SelectionLimits.DEFAULT.maxBlocks()) {
+            Optional<String> refusal = SelectionLimits.DEFAULT.validate(bounds);
+            if (refusal.isPresent()) {
+                PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                        0L, false, false, 0, 0L, refusal.get()));
+                return;
+            }
+        }
+        BlockState primaryState = resolvedPalette.getFirst();
+        Optional<String> compatRefusal = ModCompatRegistry.validateFillTarget(primaryState, bounds);
+        if (compatRefusal.isPresent()) {
+            PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
+                    0L, false, false, 0, 0L, compatRefusal.get()));
+            return;
+        }
+        CompoundTag rawCompat = null;
+        if (payload.compatData().length > 0) {
+            try {
+                rawCompat = NbtSanitizer.decodeTag(payload.compatData());
+            } catch (RuntimeException ex) {
+                LOGGER.warn("Ignoring malformed route compat data from {}: {}", player.getUUID(), ex.getMessage());
+            }
+        }
+        CompoundTag compatTag = ModCompatRegistry.sanitizeFillCompatTag(primaryState, rawCompat);
+        String summary = payload.summary().isBlank()
+                ? String.format("铺线 %d 格 %s", positions.size(),
+                        ModCompatRegistry.formatPaletteLabel(primaryState, compatTag).getString())
+                : payload.summary();
+
+        ServerEditorSessions.touch(player.getUUID(), server.getTickCount());
+        ExecutionContext execCtx = ExecutionContext.creative(player.getUUID());
+        EditTaskScheduler.enqueueSparseMultiStateBlocks(
+                execCtx, player.level(), positions, perPositionStates, compatTag, payload.forcePlace(), summary,
                 (success, txId, affected, approxBytes, message) ->
                         PacketDistributor.sendToPlayer(player, new BlockEditResultPayload(
                                 txId, success, false, affected, approxBytes, message)));

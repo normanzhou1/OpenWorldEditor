@@ -6,6 +6,9 @@ import com.norman.openworldeditor.engine.core.blueprint.BlueprintCodec;
 import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
 import com.norman.openworldeditor.engine.core.blueprint.LitematicaCodec;
 import com.norman.openworldeditor.engine.core.blueprint.VanillaStructureCodec;
+import com.norman.openworldeditor.engine.core.placement.ChainErasePlanner;
+import com.norman.openworldeditor.engine.core.placement.PipePathPlanner;
+import com.norman.openworldeditor.engine.core.placement.PlacementStrokePlanner;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.engine.core.volume.HorizontalTransform;
 import com.norman.openworldeditor.engine.core.volume.MirrorAxis;
@@ -16,6 +19,7 @@ import com.norman.openworldeditor.engine.core.world.FoundationFillMode;
 import com.norman.openworldeditor.engine.core.world.PlanarizeOptions;
 import com.norman.openworldeditor.engine.world.BlockEditRecord;
 import com.norman.openworldeditor.engine.world.BlockStateTransformHelper;
+import com.norman.openworldeditor.engine.world.BlockWriteClassifier;
 import com.norman.openworldeditor.engine.world.EditTaskScheduler;
 import com.norman.openworldeditor.engine.world.NbtSanitizer;
 import com.norman.openworldeditor.engine.world.ServerHistoryStore;
@@ -35,6 +39,7 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.TestData;
 import net.minecraft.gametest.framework.TestEnvironmentDefinition;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.resources.Identifier;
@@ -54,6 +59,7 @@ import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
@@ -119,6 +125,26 @@ public final class WorldEditGameTests {
             fnKey("blueprint_multi_stamp_conflict_and_force_place");
     private static final ResourceKey<Consumer<GameTestHelper>> NTM_NEXT_SYNTHESIZED_MULTIBLOCK_FN =
             fnKey("ntm_next_synthesized_multiblock_placement_and_undo");
+    private static final ResourceKey<Consumer<GameTestHelper>> NBT_SANITIZER_RECURSIVE_FN =
+            fnKey("nbt_sanitizer_recursive_smart_copy");
+    private static final ResourceKey<Consumer<GameTestHelper>> SOFT_REPLACEABLE_FOLIAGE_FN =
+            fnKey("soft_replaceable_foliage_placement_and_undo");
+    private static final ResourceKey<Consumer<GameTestHelper>> PLACEMENT_ERASE_MULTIBLOCK_FN =
+            fnKey("placement_erase_multiblock_whole_and_undo");
+    private static final ResourceKey<Consumer<GameTestHelper>> PLACEMENT_CHAIN_ERASE_FN =
+            fnKey("placement_chain_erase_and_undo");
+    private static final ResourceKey<Consumer<GameTestHelper>> PIPE_ROUTE_CONVEYOR_FN =
+            fnKey("pipe_route_conveyor_orientation_and_bend");
+    private static final ResourceKey<Consumer<GameTestHelper>> FOUNDATION_DATUM_SAVED_DATA_FN =
+            fnKey("foundation_datum_saved_data_persists");
+    private static final ResourceKey<Consumer<GameTestHelper>> ORDINARY_BLOCK_CLASSIFIER_FN =
+            fnKey("ordinary_block_classifier_distinguishes_high_risk");
+    private static final ResourceKey<Consumer<GameTestHelper>> FAST_PATH_ORDINARY_FILL_FN =
+            fnKey("fast_path_ordinary_fill_and_undo_redo");
+    private static final ResourceKey<Consumer<GameTestHelper>> FAST_PATH_ASYNC_RELIGHT_FN =
+            fnKey("fast_path_async_relight_updates_skylight");
+    private static final ResourceKey<Consumer<GameTestHelper>> MACHINE_TELEMETRY_COLLECTOR_FN =
+            fnKey("machine_telemetry_collects_container_and_ntm_data");
 
     static {
         TEST_FUNCTIONS.register(LARGE_FILL_AND_UNDO_FN.identifier().getPath(),
@@ -151,6 +177,26 @@ public final class WorldEditGameTests {
                 () -> WorldEditGameTests::blueprintMultiStampConflictAndForcePlace);
         TEST_FUNCTIONS.register(NTM_NEXT_SYNTHESIZED_MULTIBLOCK_FN.identifier().getPath(),
                 () -> WorldEditGameTests::ntmNextSynthesizedMultiblockPlacementAndUndo);
+        TEST_FUNCTIONS.register(NBT_SANITIZER_RECURSIVE_FN.identifier().getPath(),
+                () -> WorldEditGameTests::nbtSanitizerRecursiveSmartCopy);
+        TEST_FUNCTIONS.register(SOFT_REPLACEABLE_FOLIAGE_FN.identifier().getPath(),
+                () -> WorldEditGameTests::softReplaceableFoliagePlacementAndUndo);
+        TEST_FUNCTIONS.register(PLACEMENT_ERASE_MULTIBLOCK_FN.identifier().getPath(),
+                () -> WorldEditGameTests::placementEraseMultiblockWholeAndUndo);
+        TEST_FUNCTIONS.register(PLACEMENT_CHAIN_ERASE_FN.identifier().getPath(),
+                () -> WorldEditGameTests::placementChainEraseAndUndo);
+        TEST_FUNCTIONS.register(PIPE_ROUTE_CONVEYOR_FN.identifier().getPath(),
+                () -> WorldEditGameTests::pipeRouteConveyorOrientationAndBend);
+        TEST_FUNCTIONS.register(FOUNDATION_DATUM_SAVED_DATA_FN.identifier().getPath(),
+                () -> WorldEditGameTests::foundationDatumSavedDataPersists);
+        TEST_FUNCTIONS.register(ORDINARY_BLOCK_CLASSIFIER_FN.identifier().getPath(),
+                () -> WorldEditGameTests::ordinaryBlockClassifierDistinguishesHighRisk);
+        TEST_FUNCTIONS.register(FAST_PATH_ORDINARY_FILL_FN.identifier().getPath(),
+                () -> WorldEditGameTests::fastPathOrdinaryFillAndUndoRedo);
+        TEST_FUNCTIONS.register(FAST_PATH_ASYNC_RELIGHT_FN.identifier().getPath(),
+                () -> WorldEditGameTests::fastPathAsyncRelightUpdatesSkylight);
+        TEST_FUNCTIONS.register(MACHINE_TELEMETRY_COLLECTOR_FN.identifier().getPath(),
+                () -> WorldEditGameTests::machineTelemetryCollectsContainerAndNtmData);
     }
 
     private WorldEditGameTests() {
@@ -183,6 +229,16 @@ public final class WorldEditGameTests {
         registerFunctionTest(event, SPARSE_BLOCKS_AND_PIPE_ROUTE_FN, data);
         registerFunctionTest(event, BLUEPRINT_MULTI_STAMP_CONFLICT_FN, data);
         registerFunctionTest(event, NTM_NEXT_SYNTHESIZED_MULTIBLOCK_FN, data);
+        registerFunctionTest(event, NBT_SANITIZER_RECURSIVE_FN, data);
+        registerFunctionTest(event, SOFT_REPLACEABLE_FOLIAGE_FN, data);
+        registerFunctionTest(event, PLACEMENT_ERASE_MULTIBLOCK_FN, data);
+        registerFunctionTest(event, PLACEMENT_CHAIN_ERASE_FN, data);
+        registerFunctionTest(event, PIPE_ROUTE_CONVEYOR_FN, data);
+        registerFunctionTest(event, FOUNDATION_DATUM_SAVED_DATA_FN, data);
+        registerFunctionTest(event, ORDINARY_BLOCK_CLASSIFIER_FN, data);
+        registerFunctionTest(event, FAST_PATH_ORDINARY_FILL_FN, data);
+        registerFunctionTest(event, FAST_PATH_ASYNC_RELIGHT_FN, data);
+        registerFunctionTest(event, MACHINE_TELEMETRY_COLLECTOR_FN, data);
     }
 
     private static void registerFunctionTest(
@@ -2421,5 +2477,642 @@ public final class WorldEditGameTests {
                     ServerHistoryStore.clearPlayer(playerId);
                 })
                 .thenSucceed();
+    }
+
+    private static void nbtSanitizerRecursiveSmartCopy(GameTestHelper helper) {
+        CompoundTag root = new CompoundTag();
+        root.putString("id", "minecraft:furnace");
+        root.putInt("x", 10);
+        root.putInt("y", 64);
+        root.putInt("z", -5);
+        root.putInt("CookTime", 40);
+        root.putInt("customSetting", 7);
+
+        CompoundTag customModule = new CompoundTag();
+        customModule.putString("id", "minecraft:diamond");
+        customModule.putInt("count", 16);
+        root.put("CustomUpgradeSlot", customModule);
+
+        CompoundTag customTank = new CompoundTag();
+        customTank.putString("FluidName", "minecraft:lava");
+        customTank.putInt("Amount", 4000);
+        root.put("AuxiliaryReservoir", customTank);
+
+        ListTag bufferList = new ListTag();
+        CompoundTag listItem = new CompoundTag();
+        listItem.putString("id", "minecraft:iron_ingot");
+        listItem.putByte("Count", (byte) 32);
+        bufferList.add(listItem);
+        CompoundTag listConfig = new CompoundTag();
+        listConfig.putString("mode", "push");
+        bufferList.add(listConfig);
+        root.put("BufferEntries", bufferList);
+
+        CompoundTag hbmBulk = new CompoundTag();
+        hbmBulk.putString("fluid", "minecraft:water");
+        hbmBulk.putInt("amount", 1000);
+        root.put("hbm_bulk", hbmBulk);
+
+        CompoundTag sanitized = NbtSanitizer.sanitize(root, CopyStrategy.SMART_COPY);
+        helper.assertTrue(sanitized != null, "Sanitized tag must not be null");
+        helper.assertTrue(!sanitized.contains("x") && !sanitized.contains("y") && !sanitized.contains("z"),
+                "Stale world coords must be stripped");
+        helper.assertTrue("minecraft:furnace".equals(sanitized.getStringOr("id", "")),
+                "Root id must be preserved");
+        helper.assertTrue(sanitized.getIntOr("customSetting", 0) == 7,
+                "Non-sensitive config field must be preserved");
+        helper.assertTrue(!sanitized.contains("CookTime"),
+                "Case-insensitive CookTime must be stripped");
+        helper.assertTrue(!sanitized.contains("CustomUpgradeSlot"),
+                "Nested ItemStack-like tag must be stripped");
+        helper.assertTrue(!sanitized.contains("AuxiliaryReservoir"),
+                "Nested FluidStack-like tag must be stripped");
+        ListTag remaining = sanitized.getListOrEmpty("BufferEntries");
+        helper.assertTrue(remaining.size() == 1
+                        && "push".equals(remaining.getCompoundOrEmpty(0).getStringOr("mode", "")),
+                "Only non-stack config entry should remain in list");
+        helper.assertTrue(sanitized.contains("hbm_bulk")
+                        && sanitized.getCompoundOrEmpty("hbm_bulk").getIntOr("amount", 0) == 1000,
+                "hbm_bulk subtree must be preserved");
+
+        CompoundTag full = NbtSanitizer.sanitize(root, CopyStrategy.FULL_DATA);
+        helper.assertTrue(full != null && full.contains("CustomUpgradeSlot") && !full.contains("x"),
+                "FULL_DATA must preserve nested stacks while stripping world coords");
+        helper.succeed();
+    }
+
+    private static void softReplaceableFoliagePlacementAndUndo(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ServerHistoryStore.clearPlayer(playerId);
+
+        BlockPos origin = helper.absolutePos(new BlockPos(2, 2, 2));
+        for (int dx = 0; dx < 4; dx++) {
+            for (int dz = 0; dz < 4; dz++) {
+                level.setBlock(origin.offset(dx, -1, dz), Blocks.GRASS_BLOCK.defaultBlockState(), Block.UPDATE_CLIENTS);
+                level.setBlock(origin.offset(dx, 0, dz), Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+            }
+        }
+        BlockPos grassPos = origin;
+        BlockPos flowerPos = origin.offset(1, 0, 0);
+        BlockPos stampGrassPos = origin.offset(2, 0, 1);
+        BlockPos solidBarrierPos = origin.offset(3, 0, 1);
+        level.setBlock(grassPos, Blocks.SHORT_GRASS.defaultBlockState(), Block.UPDATE_CLIENTS);
+        level.setBlock(flowerPos, Blocks.DANDELION.defaultBlockState(), Block.UPDATE_CLIENTS);
+        level.setBlock(stampGrassPos, Blocks.SHORT_GRASS.defaultBlockState(), Block.UPDATE_CLIENTS);
+        level.setBlock(solidBarrierPos, Blocks.OAK_LOG.defaultBlockState(), Block.UPDATE_CLIENTS);
+
+        PalettedVolume<BlockState, CompoundTag> stamp =
+                PalettedVolume.empty(1, 1, 1, Blocks.AIR.defaultBlockState());
+        stamp.set(0, 0, 0, Blocks.IRON_BLOCK.defaultBlockState());
+
+        ExecutionContext ctx = ExecutionContext.creative(playerId);
+        AtomicReference<JobOutcome> sparseRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> stampRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> undoRef = new AtomicReference<>();
+
+        EditTaskScheduler.enqueueSparseBlocks(
+                ctx, level, List.of(grassPos, flowerPos), Blocks.STONE_BRICKS.defaultBlockState(),
+                null, false, "gametest soft-replace sparse",
+                (ok, txId, aff, b, msg) -> sparseRef.set(new JobOutcome(ok, txId, aff, msg)));
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(sparseRef.get() != null, "Sparse soft-replace finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(sparseRef.get().success(), "Sparse failed: " + sparseRef.get().message());
+                    helper.assertTrue(level.getBlockState(grassPos).is(Blocks.STONE_BRICKS),
+                            "Short grass should be soft-replaced without forcePlace");
+                    helper.assertTrue(level.getBlockState(flowerPos).is(Blocks.STONE_BRICKS),
+                            "Flower should be soft-replaced without forcePlace");
+
+                    EditTaskScheduler.enqueueBlueprintStamps(
+                            ctx, level, List.of(stampGrassPos, solidBarrierPos), stamp,
+                            false, false, "gametest soft-replace stamp",
+                            (ok, txId, aff, b, msg) -> stampRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(stampRef.get() != null, "Stamp soft-replace finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(stampRef.get().success(), "Stamp failed: " + stampRef.get().message());
+                    helper.assertTrue(level.getBlockState(stampGrassPos).is(Blocks.IRON_BLOCK),
+                            "Stamp over short grass should succeed without conflict");
+                    helper.assertTrue(level.getBlockState(solidBarrierPos).is(Blocks.OAK_LOG),
+                            "Stamp over solid oak log should still skip");
+
+                    BlockEditRecord r1 = ServerHistoryStore.find(playerId, sparseRef.get().txId()).orElseThrow();
+                    BlockEditRecord r2 = ServerHistoryStore.find(playerId, stampRef.get().txId()).orElseThrow();
+                    EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(r2, r1), true,
+                            (ok, txId, aff, b, msg) -> undoRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(undoRef.get() != null, "Soft-replace undo finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(undoRef.get().success(), "Undo failed: " + undoRef.get().message());
+                    helper.assertTrue(level.getBlockState(grassPos).is(Blocks.SHORT_GRASS),
+                            "Undo should restore short grass");
+                    helper.assertTrue(level.getBlockState(flowerPos).is(Blocks.DANDELION),
+                            "Undo should restore flower");
+                    helper.assertTrue(level.getBlockState(stampGrassPos).is(Blocks.SHORT_GRASS),
+                            "Undo should restore stamp grass");
+                    ServerHistoryStore.clearPlayer(playerId);
+                })
+                .thenSucceed();
+    }
+
+    private static void placementEraseMultiblockWholeAndUndo(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ServerHistoryStore.clearPlayer(playerId);
+
+        BlockPos origin = helper.absolutePos(new BlockPos(2, 2, 2));
+        for (int dx = -1; dx < 8; dx++) {
+            for (int dz = -1; dz < 8; dz++) {
+                level.setBlock(origin.offset(dx, -1, dz), Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+                for (int dy = 0; dy < 5; dy++) {
+                    level.setBlock(origin.offset(dx, dy, dz), Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+                }
+            }
+        }
+        BlockPos doorLower = origin;
+        BlockPos doorUpper = origin.above();
+        level.setBlock(doorLower, Blocks.OAK_DOOR.defaultBlockState()
+                .setValue(BlockStateProperties.DOUBLE_BLOCK_HALF, DoubleBlockHalf.LOWER), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+        level.setBlock(doorUpper, Blocks.OAK_DOOR.defaultBlockState()
+                .setValue(BlockStateProperties.DOUBLE_BLOCK_HALF, DoubleBlockHalf.UPPER), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+
+        List<BlockPos> doorResolved = ModCompatRegistry.resolveWholeStructurePositions(
+                level, doorLower, level.getBlockState(doorLower));
+        helper.assertTrue(doorResolved.size() == 2 && doorResolved.contains(doorLower) && doorResolved.contains(doorUpper),
+                "Touching door lower should resolve both halves: " + doorResolved);
+
+        ExecutionContext ctx = ExecutionContext.creative(playerId);
+        AtomicReference<JobOutcome> bedEraseRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> bedUndoRef = new AtomicReference<>();
+        EditTaskScheduler.enqueueSparseBlocks(
+                ctx, level, doorResolved, Blocks.AIR.defaultBlockState(), null, true, "gametest erase door",
+                (ok, txId, aff, b, msg) -> bedEraseRef.set(new JobOutcome(ok, txId, aff, msg)));
+
+        boolean ntmAvailable = NtmNextCompatBridge.INSTANCE.isAvailable();
+        BlockPos compOrigin = origin.offset(4, 0, 4);
+        AtomicReference<JobOutcome> compPlaceRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> compEraseRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> compUndoRef = new AtomicReference<>();
+        AtomicReference<BlockPos> compDummyRef = new AtomicReference<>();
+        AtomicReference<BlockPos> compCoreRef = new AtomicReference<>();
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(bedEraseRef.get() != null, "Door erase finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(bedEraseRef.get().success(), "Door erase failed: " + bedEraseRef.get().message());
+                    helper.assertTrue(level.getBlockState(doorLower).isAir() && level.getBlockState(doorUpper).isAir(),
+                            "Both door halves should be erased");
+                    BlockEditRecord rec = ServerHistoryStore.find(playerId, bedEraseRef.get().txId()).orElseThrow();
+                    EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(rec), true,
+                            (ok, txId, aff, b, msg) -> bedUndoRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(bedUndoRef.get() != null, "Door undo finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(bedUndoRef.get().success(), "Door undo failed: " + bedUndoRef.get().message());
+                    helper.assertTrue(level.getBlockState(doorLower).is(Blocks.OAK_DOOR)
+                                    && level.getBlockState(doorUpper).is(Blocks.OAK_DOOR),
+                            "Undo should restore both door halves");
+                    if (!ntmAvailable) {
+                        ServerHistoryStore.clearPlayer(playerId);
+                        return;
+                    }
+                    Block compBlock = BuiltInRegistries.BLOCK.getValue(
+                            Identifier.fromNamespaceAndPath("hbm", "machine_compressor"));
+                    PalettedVolume<BlockState, CompoundTag> compVol =
+                            ModCompatRegistry.synthesizePlacementVolume(compBlock.defaultBlockState());
+                    helper.assertTrue(compVol != null, "Compressor synthesized volume missing");
+                    EditTaskScheduler.enqueueBlueprintStamps(
+                            ctx, level, List.of(compOrigin), compVol, false, true, "gametest place compressor",
+                            (ok, txId, aff, b, msg) -> compPlaceRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> {
+                    if (ntmAvailable) {
+                        helper.assertTrue(compPlaceRef.get() != null, "Compressor place finish");
+                    }
+                })
+                .thenExecute(() -> {
+                    if (!ntmAvailable) {
+                        return;
+                    }
+                    helper.assertTrue(compPlaceRef.get().success(), "Compressor place failed");
+                    Block compBlock = BuiltInRegistries.BLOCK.getValue(
+                            Identifier.fromNamespaceAndPath("hbm", "machine_compressor"));
+                    BlockPos corePos = null;
+                    BlockPos dummyPos = null;
+                    for (int dy = 0; dy < 4; dy++) {
+                        for (int dz = 0; dz < 4; dz++) {
+                            for (int dx = 0; dx < 4; dx++) {
+                                BlockPos p = compOrigin.offset(dx, dy, dz);
+                                BlockState st = level.getBlockState(p);
+                                if (st.is(compBlock)) {
+                                    corePos = p;
+                                } else if (!st.isAir()) {
+                                    dummyPos = p;
+                                }
+                            }
+                        }
+                    }
+                    helper.assertTrue(corePos != null && dummyPos != null, "Compressor core & dummy should exist");
+                    compCoreRef.set(corePos);
+                    compDummyRef.set(dummyPos);
+
+                    List<BlockPos> whole = ModCompatRegistry.resolveWholeStructurePositions(
+                            level, dummyPos, level.getBlockState(dummyPos));
+                    helper.assertTrue(whole.contains(corePos) && whole.contains(dummyPos) && whole.size() > 2,
+                            "Touching dummy cell should resolve entire compressor footprint: " + whole.size());
+                    EditTaskScheduler.enqueueSparseBlocks(
+                            ctx, level, whole, Blocks.AIR.defaultBlockState(), null, true, "gametest erase compressor",
+                            (ok, txId, aff, b, msg) -> compEraseRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> {
+                    if (ntmAvailable) {
+                        helper.assertTrue(compEraseRef.get() != null, "Compressor erase finish");
+                    }
+                })
+                .thenExecute(() -> {
+                    if (!ntmAvailable) {
+                        return;
+                    }
+                    helper.assertTrue(compEraseRef.get().success(), "Compressor erase failed");
+                    helper.assertTrue(level.getBlockState(compCoreRef.get()).isAir()
+                                    && level.getBlockState(compDummyRef.get()).isAir(),
+                            "Whole compressor should be erased");
+                    BlockEditRecord rec = ServerHistoryStore.find(playerId, compEraseRef.get().txId()).orElseThrow();
+                    EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(rec), true,
+                            (ok, txId, aff, b, msg) -> compUndoRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> {
+                    if (ntmAvailable) {
+                        helper.assertTrue(compUndoRef.get() != null, "Compressor undo finish");
+                    }
+                })
+                .thenExecute(() -> {
+                    if (ntmAvailable) {
+                        helper.assertTrue(compUndoRef.get().success(), "Compressor undo failed");
+                        helper.assertTrue(level.getBlockEntity(compCoreRef.get()) != null
+                                        && !level.getBlockState(compDummyRef.get()).isAir(),
+                                "Undo should restore compressor BE and dummy cell");
+                    }
+                    assertNoItemDrops(helper, level,
+                            new BlockBox(origin.getX() - 1, origin.getY() - 1, origin.getZ() - 1,
+                                    origin.getX() + 8, origin.getY() + 5, origin.getZ() + 8),
+                            "during multiblock erase and undo");
+                    ServerHistoryStore.clearPlayer(playerId);
+                })
+                .thenSucceed();
+    }
+
+    private static void placementChainEraseAndUndo(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ServerHistoryStore.clearPlayer(playerId);
+
+        BlockPos base = helper.absolutePos(new BlockPos(2, 2, 2));
+        List<BlockPos> chain = List.of(
+                base,
+                base.east(),
+                base.east(2),
+                base.east(2).above(),
+                base.east(2).above().south(),
+                base.east(2).above().south(2));
+        BlockPos neighborOther = base.east().north();
+        BlockPos disconnectedSame = base.east(5);
+        for (BlockPos p : chain) {
+            level.setBlock(p, Blocks.IRON_BLOCK.defaultBlockState(), Block.UPDATE_CLIENTS);
+        }
+        level.setBlock(neighborOther, Blocks.GOLD_BLOCK.defaultBlockState(), Block.UPDATE_CLIENTS);
+        level.setBlock(disconnectedSame, Blocks.IRON_BLOCK.defaultBlockState(), Block.UPDATE_CLIENTS);
+
+        BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
+        List<int[]> collected = ChainErasePlanner.collectConnected(
+                base.getX(), base.getY(), base.getZ(),
+                ChainErasePlanner.DEFAULT_MAX_BLOCKS,
+                (x, y, z) -> level.getBlockState(probe.set(x, y, z)).is(Blocks.IRON_BLOCK));
+        helper.assertTrue(collected.size() == chain.size(),
+                "ChainErasePlanner should collect 6 connected iron blocks, got " + collected.size());
+
+        List<BlockPos> toErase = new ArrayList<>(collected.size());
+        for (int[] c : collected) {
+            toErase.add(new BlockPos(c[0], c[1], c[2]));
+        }
+        ExecutionContext ctx = ExecutionContext.creative(playerId);
+        AtomicReference<JobOutcome> eraseRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> undoRef = new AtomicReference<>();
+        EditTaskScheduler.enqueueSparseBlocks(
+                ctx, level, toErase, Blocks.AIR.defaultBlockState(), null, true, "gametest chain erase",
+                (ok, txId, aff, b, msg) -> eraseRef.set(new JobOutcome(ok, txId, aff, msg)));
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(eraseRef.get() != null, "Chain erase finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(eraseRef.get().success(), "Chain erase failed: " + eraseRef.get().message());
+                    for (BlockPos p : chain) {
+                        helper.assertTrue(level.getBlockState(p).isAir(), "Chain cell should be erased: " + p);
+                    }
+                    helper.assertTrue(level.getBlockState(neighborOther).is(Blocks.GOLD_BLOCK),
+                            "Different neighbor block must not be erased");
+                    helper.assertTrue(level.getBlockState(disconnectedSame).is(Blocks.IRON_BLOCK),
+                            "Disconnected same block must not be erased");
+
+                    BlockEditRecord rec = ServerHistoryStore.find(playerId, eraseRef.get().txId()).orElseThrow();
+                    EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(rec), true,
+                            (ok, txId, aff, b, msg) -> undoRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(undoRef.get() != null, "Chain erase undo finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(undoRef.get().success(), "Chain undo failed: " + undoRef.get().message());
+                    for (BlockPos p : chain) {
+                        helper.assertTrue(level.getBlockState(p).is(Blocks.IRON_BLOCK),
+                                "Undo should restore chain cell: " + p);
+                    }
+                    ServerHistoryStore.clearPlayer(playerId);
+                })
+                .thenSucceed();
+    }
+
+    private static void pipeRouteConveyorOrientationAndBend(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ServerHistoryStore.clearPlayer(playerId);
+
+        BlockPos origin = helper.absolutePos(new BlockPos(2, 2, 2));
+        for (int dx = 0; dx < 5; dx++) {
+            for (int dz = 0; dz < 5; dz++) {
+                level.setBlock(origin.offset(dx, -1, dz), Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+                level.setBlock(origin.offset(dx, 0, dz), Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+            }
+        }
+
+        // L-shaped route: East 2 steps then South 2 steps
+        PipePathPlanner.PipePlan plan = PipePathPlanner.plan(
+                origin.getX(), origin.getY(), origin.getZ(),
+                origin.getX() + 2, origin.getY(), origin.getZ() + 2,
+                PipePathPlanner.BendOrder.X_Z_Y);
+        List<PipePathPlanner.OrientedCell> oriented = PipePathPlanner.orientPath(
+                plan.cells(), null, PipePathPlanner.HorizontalDir.EAST);
+
+        boolean ntmAvailable = NtmNextCompatBridge.INSTANCE.isAvailable();
+        Block targetBlock = ntmAvailable
+                ? BuiltInRegistries.BLOCK.getValue(Identifier.fromNamespaceAndPath("hbm", "conveyor_double"))
+                : Blocks.FURNACE;
+
+        List<BlockPos> positions = new ArrayList<>(oriented.size());
+        List<BlockState> states = new ArrayList<>(oriented.size());
+        var bendProp = targetBlock.getStateDefinition().getProperty("bend");
+        for (var oc : oriented) {
+            positions.add(new BlockPos(oc.x(), oc.y(), oc.z()));
+            Direction dir = switch (oc.facing()) {
+                case EAST -> Direction.EAST;
+                case SOUTH -> Direction.SOUTH;
+                case WEST -> Direction.WEST;
+                default -> Direction.NORTH;
+            };
+            BlockState st = targetBlock.defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, dir);
+            if (bendProp instanceof net.minecraft.world.level.block.state.properties.EnumProperty<?> ep) {
+                var val = ep.getValue(oc.bend().serializedName());
+                if (val.isPresent()) {
+                    st = setUncheckedEnum(st, ep, val.get());
+                }
+            }
+            states.add(st);
+        }
+
+        ExecutionContext ctx = ExecutionContext.creative(playerId);
+        AtomicReference<JobOutcome> placeRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> undoRef = new AtomicReference<>();
+        EditTaskScheduler.enqueueSparseMultiStateBlocks(
+                ctx, level, positions, states, null, false, "gametest oriented route",
+                (ok, txId, aff, b, msg) -> placeRef.set(new JobOutcome(ok, txId, aff, msg)));
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(placeRef.get() != null, "Oriented route place finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(placeRef.get().success(), "Oriented route failed: " + placeRef.get().message());
+                    BlockState startState = level.getBlockState(origin);
+                    BlockState cornerState = level.getBlockState(origin.east(2));
+                    BlockState endState = level.getBlockState(origin.offset(2, 0, 2));
+                    helper.assertTrue(startState.getValue(BlockStateProperties.HORIZONTAL_FACING) == Direction.EAST,
+                            "Start should face EAST, got " + startState);
+                    helper.assertTrue(cornerState.getValue(BlockStateProperties.HORIZONTAL_FACING) == Direction.EAST,
+                            "Corner should face incoming EAST, got " + cornerState);
+                    helper.assertTrue(endState.getValue(BlockStateProperties.HORIZONTAL_FACING) == Direction.SOUTH,
+                            "End leg should face SOUTH, got " + endState);
+                    if (ntmAvailable && bendProp != null) {
+                        helper.assertTrue("straight".equalsIgnoreCase(startState.getValue(bendProp).toString()),
+                                "Start bend should be straight, got " + startState.getValue(bendProp));
+                        helper.assertTrue("right".equalsIgnoreCase(cornerState.getValue(bendProp).toString()),
+                                "Corner bend should be right, got " + cornerState.getValue(bendProp));
+                        helper.assertTrue("straight".equalsIgnoreCase(endState.getValue(bendProp).toString()),
+                                "End bend should be straight, got " + endState.getValue(bendProp));
+                    }
+                    BlockEditRecord rec = ServerHistoryStore.find(playerId, placeRef.get().txId()).orElseThrow();
+                    EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(rec), true,
+                            (ok, txId, aff, b, msg) -> undoRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(undoRef.get() != null, "Oriented route undo finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(undoRef.get().success(), "Oriented route undo failed");
+                    for (BlockPos p : positions) {
+                        helper.assertTrue(level.getBlockState(p).isAir(), "Undo should clear " + p);
+                    }
+                    ServerHistoryStore.clearPlayer(playerId);
+                })
+                .thenSucceed();
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static BlockState setUncheckedEnum(
+            BlockState state,
+            net.minecraft.world.level.block.state.properties.EnumProperty prop,
+            Object value) {
+        return state.setValue(prop, (Comparable) value);
+    }
+
+    private static void foundationDatumSavedDataPersists(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        var data = com.norman.openworldeditor.engine.world.FoundationDatumSavedData.get(level);
+        data.update(80, true);
+        var reloaded = com.norman.openworldeditor.engine.world.FoundationDatumSavedData.get(level);
+        helper.assertTrue(reloaded.isInitialized(), "Datum SavedData should be marked initialized");
+        helper.assertTrue(reloaded.datumY() == 80, "Expected datumY=80, got " + reloaded.datumY());
+        helper.assertTrue(reloaded.isGridVisible(), "Expected gridVisible=true");
+        helper.succeed();
+    }
+
+    private static void ordinaryBlockClassifierDistinguishesHighRisk(GameTestHelper helper) {
+        helper.assertTrue(BlockWriteClassifier.isOrdinaryBlock(Blocks.STONE.defaultBlockState()),
+                "STONE must be ordinary");
+        helper.assertTrue(BlockWriteClassifier.isOrdinaryBlock(Blocks.AIR.defaultBlockState()),
+                "AIR must be ordinary");
+        helper.assertTrue(BlockWriteClassifier.isOrdinaryBlock(Blocks.COBBLESTONE.defaultBlockState()),
+                "COBBLESTONE must be ordinary");
+        helper.assertTrue(!BlockWriteClassifier.isOrdinaryBlock(Blocks.CHEST.defaultBlockState()),
+                "CHEST must be high-risk");
+        helper.assertTrue(!BlockWriteClassifier.isOrdinaryBlock(Blocks.WATER.defaultBlockState()),
+                "WATER must be high-risk");
+        helper.assertTrue(!BlockWriteClassifier.isOrdinaryBlock(Blocks.SAND.defaultBlockState()),
+                "SAND must be high-risk");
+        helper.assertTrue(!BlockWriteClassifier.isOrdinaryBlock(Blocks.REDSTONE_WIRE.defaultBlockState()),
+                "REDSTONE_WIRE must be high-risk");
+        helper.assertTrue(!BlockWriteClassifier.isOrdinaryBlock(Blocks.TORCH.defaultBlockState()),
+                "TORCH must be high-risk");
+        helper.succeed();
+    }
+
+    private static void fastPathOrdinaryFillAndUndoRedo(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ServerHistoryStore.clearPlayer(playerId);
+
+        BlockPos minPos = helper.absolutePos(new BlockPos(0, 2, 0));
+        BlockPos maxPos = minPos.offset(15, 3, 15);
+        BlockBox box = BlockBox.between(
+                minPos.getX(), minPos.getY(), minPos.getZ(),
+                maxPos.getX(), maxPos.getY(), maxPos.getZ());
+
+        for (int y = minPos.getY(); y <= maxPos.getY(); y++) {
+            for (int z = minPos.getZ(); z <= maxPos.getZ(); z++) {
+                for (int x = minPos.getX(); x <= maxPos.getX(); x++) {
+                    level.setBlock(new BlockPos(x, y, z), Blocks.AIR.defaultBlockState(), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+                }
+            }
+        }
+
+        ExecutionContext ctx = ExecutionContext.creative(playerId);
+        AtomicReference<JobOutcome> fillRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> undoRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> redoRef = new AtomicReference<>();
+        EditTaskScheduler.enqueueFill(
+                ctx, level, box, Blocks.STONE.defaultBlockState(), "gametest fast-path stone fill",
+                (ok, txId, aff, b, msg) -> fillRef.set(new JobOutcome(ok, txId, aff, msg)));
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(fillRef.get() != null, "Fast-path fill finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(fillRef.get().success(), "Fast-path fill failed: " + fillRef.get().message());
+                    helper.assertTrue(fillRef.get().affected() == 16 * 4 * 16,
+                            "Expected 1024 affected blocks, got " + fillRef.get().affected());
+                    for (int y = minPos.getY(); y <= maxPos.getY(); y++) {
+                        for (int z = minPos.getZ(); z <= maxPos.getZ(); z++) {
+                            for (int x = minPos.getX(); x <= maxPos.getX(); x++) {
+                                helper.assertTrue(level.getBlockState(new BlockPos(x, y, z)).is(Blocks.STONE),
+                                        "Expected STONE at " + x + "," + y + "," + z);
+                            }
+                        }
+                    }
+                    int surfaceY = level.getHeight(
+                            net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE,
+                            minPos.getX() + 3, minPos.getZ() + 3);
+                    helper.assertTrue(surfaceY > maxPos.getY(),
+                            "Heightmap WORLD_SURFACE should be > " + maxPos.getY() + ", got " + surfaceY);
+
+                    BlockEditRecord rec = ServerHistoryStore.find(playerId, fillRef.get().txId()).orElseThrow();
+                    EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(rec), true,
+                            (ok, txId, aff, b, msg) -> undoRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(undoRef.get() != null, "Fast-path undo finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(undoRef.get().success(), "Fast-path undo failed");
+                    helper.assertTrue(level.getBlockState(minPos).isAir(), "Undo should restore AIR at minPos");
+                    helper.assertTrue(level.getBlockState(maxPos).isAir(), "Undo should restore AIR at maxPos");
+                    BlockEditRecord rec = ServerHistoryStore.find(playerId, fillRef.get().txId()).orElseThrow();
+                    EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(rec), false,
+                            (ok, txId, aff, b, msg) -> redoRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(redoRef.get() != null, "Fast-path redo finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(redoRef.get().success(), "Fast-path redo failed");
+                    helper.assertTrue(level.getBlockState(minPos).is(Blocks.STONE), "Redo should restore STONE at minPos");
+                    helper.assertTrue(level.getBlockState(maxPos).is(Blocks.STONE), "Redo should restore STONE at maxPos");
+                    ServerHistoryStore.clearPlayer(playerId);
+                })
+                .thenSucceed();
+    }
+
+    private static void fastPathAsyncRelightUpdatesSkylight(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        UUID playerId = UUID.randomUUID();
+        ServerHistoryStore.clearPlayer(playerId);
+
+        BlockPos roofMin = helper.absolutePos(new BlockPos(0, 10, 0));
+        BlockPos roofMax = roofMin.offset(15, 0, 15);
+        BlockPos underRoof = roofMin.offset(8, -5, 8);
+        BlockBox box = BlockBox.between(
+                roofMin.getX(), roofMin.getY(), roofMin.getZ(),
+                roofMax.getX(), roofMax.getY(), roofMax.getZ());
+
+        for (int z = roofMin.getZ(); z <= roofMax.getZ(); z++) {
+            for (int x = roofMin.getX(); x <= roofMax.getX(); x++) {
+                level.setBlock(new BlockPos(x, roofMin.getY(), z), Blocks.AIR.defaultBlockState(), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+            }
+        }
+        level.setBlock(underRoof, Blocks.AIR.defaultBlockState(), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+
+        ExecutionContext ctx = ExecutionContext.creative(playerId);
+        AtomicReference<JobOutcome> fillRef = new AtomicReference<>();
+        AtomicReference<JobOutcome> undoRef = new AtomicReference<>();
+        EditTaskScheduler.enqueueFill(
+                ctx, level, box, Blocks.STONE.defaultBlockState(), "gametest async relight roof",
+                (ok, txId, aff, b, msg) -> fillRef.set(new JobOutcome(ok, txId, aff, msg)));
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(
+                        fillRef.get() != null
+                                && com.norman.openworldeditor.engine.world.ChunkLightSyncScheduler.isIdle(level),
+                        "Async relight fill finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(fillRef.get().success(), "Roof fill failed");
+                    int skyAfterRoof = level.getBrightness(net.minecraft.world.level.LightLayer.SKY, underRoof);
+                    helper.assertTrue(skyAfterRoof < 15,
+                            "Skylight under 16x16 stone roof should drop below 15, got " + skyAfterRoof);
+
+                    BlockEditRecord rec = ServerHistoryStore.find(playerId, fillRef.get().txId()).orElseThrow();
+                    EditTaskScheduler.enqueueReplayBatch(ctx, level, List.of(rec), true,
+                            (ok, txId, aff, b, msg) -> undoRef.set(new JobOutcome(ok, txId, aff, msg)));
+                })
+                .thenWaitUntil(() -> helper.assertTrue(
+                        undoRef.get() != null
+                                && com.norman.openworldeditor.engine.world.ChunkLightSyncScheduler.isIdle(level),
+                        "Async relight undo finish"))
+                .thenExecute(() -> {
+                    helper.assertTrue(undoRef.get().success(), "Roof undo failed");
+                    int skyAfterUndo = level.getBrightness(net.minecraft.world.level.LightLayer.SKY, underRoof);
+                    helper.assertTrue(skyAfterUndo == 15,
+                            "Skylight after roof undo should restore to 15, got " + skyAfterUndo);
+                    ServerHistoryStore.clearPlayer(playerId);
+                })
+                .thenSucceed();
+    }
+
+    private static void machineTelemetryCollectsContainerAndNtmData(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos furnacePos = helper.absolutePos(new BlockPos(2, 2, 2));
+        level.setBlock(furnacePos, Blocks.FURNACE.defaultBlockState(), Block.UPDATE_ALL);
+        if (level.getBlockEntity(furnacePos) instanceof net.minecraft.world.level.block.entity.FurnaceBlockEntity furnace) {
+            furnace.setItem(0, new ItemStack(Items.IRON_ORE, 4));
+        }
+
+        var opt = com.norman.openworldeditor.engine.world.ServerMachineTelemetryCollector.collect(level, furnacePos);
+        helper.assertTrue(opt.isPresent(), "Furnace telemetry should be present");
+        var t = opt.get();
+        helper.assertTrue(t.hasGui(), "Furnace should report hasGui=true");
+        helper.assertTrue(t.items().size() == 1 && t.items().getFirst().count() == 4,
+                "Expected 4 iron ore in furnace telemetry, got " + t.items());
+
+        Block machineBlock = BuiltInRegistries.BLOCK
+                .getOptional(Identifier.fromNamespaceAndPath("hbm", "machine_electric_furnace"))
+                .orElse(null);
+        if (machineBlock != null) {
+            BlockPos ntmPos = helper.absolutePos(new BlockPos(5, 2, 5));
+            level.setBlock(ntmPos, machineBlock.defaultBlockState(), Block.UPDATE_ALL);
+            var ntmOpt = com.norman.openworldeditor.engine.world.ServerMachineTelemetryCollector.collect(level, ntmPos);
+            helper.assertTrue(ntmOpt.isPresent(), "NTM electric furnace telemetry should be present");
+            helper.assertTrue(ntmOpt.get().hasGui(), "NTM machine should report hasGui=true");
+            helper.assertTrue(ntmOpt.get().energy() != null && ntmOpt.get().energy().capacity() > 0,
+                    "NTM machine should report energy capacity");
+        }
+        helper.succeed();
     }
 }

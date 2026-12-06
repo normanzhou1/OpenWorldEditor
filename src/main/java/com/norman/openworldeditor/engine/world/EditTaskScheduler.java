@@ -131,6 +131,21 @@ public final class EditTaskScheduler {
         enqueue(context.playerId(), job);
     }
 
+    /** Enqueues a sparse multi-state route placement transaction (e.g. directional conveyors). */
+    public static void enqueueSparseMultiStateBlocks(
+            ExecutionContext context,
+            ServerLevel level,
+            List<BlockPos> positions,
+            List<BlockState> perPositionStates,
+            CompoundTag compatTag,
+            boolean forcePlace,
+            String summary,
+            WorldEditJob.CompletionListener listener) {
+        WorldEditJob job = WorldEditJob.forSparseMultiStateBlocks(
+                context, level, positions, perPositionStates, compatTag, forcePlace, summary, listener);
+        enqueue(context.playerId(), job);
+    }
+
     /** Enqueues a multi-stamp blueprint brush stroke transaction. */
     public static void enqueueBlueprintStamps(
             ExecutionContext context,

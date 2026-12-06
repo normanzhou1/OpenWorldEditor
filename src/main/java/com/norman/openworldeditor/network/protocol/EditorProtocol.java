@@ -14,7 +14,7 @@ import net.minecraft.resources.Identifier;
 public final class EditorProtocol {
 
     /** Bumped whenever the payload set or any field layout changes. */
-    public static final int VERSION = 10;
+    public static final int VERSION = 13;
 
     public static final Identifier ENTER_EDITOR =
             Identifier.fromNamespaceAndPath("openworldeditor", "enter_editor");
@@ -56,6 +56,9 @@ public final class EditorProtocol {
     /** C2S: place a sparse list of blocks (placement brush or pipe route segment) as one 2PC transaction. */
     public static final Identifier PLACE_BLOCKS =
             Identifier.fromNamespaceAndPath("openworldeditor", "place_blocks");
+    /** C2S: place an oriented multi-state route (e.g. conveyors with per-cell facing/bend) in one 2PC transaction. */
+    public static final Identifier PLACE_ROUTE =
+            Identifier.fromNamespaceAndPath("openworldeditor", "place_route");
     /** C2S: place one or more tiled blueprint stamps in a single atomic 2PC transaction. */
     public static final Identifier PLACE_BLUEPRINT_STROKE =
             Identifier.fromNamespaceAndPath("openworldeditor", "place_blueprint_stroke");
@@ -65,6 +68,27 @@ public final class EditorProtocol {
     /** S2C: server completion/refusal notification for a 2PC fill or replay batch. */
     public static final Identifier BLOCK_EDIT_RESULT =
             Identifier.fromNamespaceAndPath("openworldeditor", "block_edit_result");
+    /** S2C: authoritative save-global datum plane height and visibility. */
+    public static final Identifier DATUM_STATE =
+            Identifier.fromNamespaceAndPath("openworldeditor", "datum_state");
+    /** C2S: updates and persists the save-global datum plane height and visibility. */
+    public static final Identifier UPDATE_DATUM =
+            Identifier.fromNamespaceAndPath("openworldeditor", "update_datum");
+    /** C2S: subscribes/unsubscribes a machine position for viewport telemetry. */
+    public static final Identifier SUBSCRIBE_TELEMETRY =
+            Identifier.fromNamespaceAndPath("openworldeditor", "subscribe_telemetry");
+    /** S2C: pushes read-only machine telemetry snapshot to the client viewport window. */
+    public static final Identifier MACHINE_TELEMETRY =
+            Identifier.fromNamespaceAndPath("openworldeditor", "machine_telemetry");
+    /** C2S: temporarily anchors the player near a remote machine and opens its native GUI. */
+    public static final Identifier OPEN_MACHINE_GUI =
+            Identifier.fromNamespaceAndPath("openworldeditor", "open_machine_gui");
+    /** C2S: restores the player's anchored position after closing the native machine GUI. */
+    public static final Identifier RESUME_EDITOR_AFTER_GUI =
+            Identifier.fromNamespaceAndPath("openworldeditor", "resume_editor_after_gui");
+    /** C2S: creative big-backpack / inventory manipulation inside the editor. */
+    public static final Identifier EDITOR_INVENTORY_ACTION =
+            Identifier.fromNamespaceAndPath("openworldeditor", "editor_inventory_action");
 
     private EditorProtocol() {
     }

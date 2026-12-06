@@ -14,6 +14,7 @@ public final class EditorTools {
     public static final FoundationTool FOUNDATION = new FoundationTool();
     public static final PlacementTool PLACEMENT = new PlacementTool();
     public static final PipeRouteTool PIPE_ROUTE = new PipeRouteTool();
+    public static final InspectSelectTool INSPECT_SELECT = new InspectSelectTool();
 
     private static EditorTool active = CAMERA_MOVE;
 
@@ -46,6 +47,7 @@ public final class EditorTools {
         FOUNDATION.resetSessionState();
         PLACEMENT.resetSessionState();
         PIPE_ROUTE.resetSessionState();
+        INSPECT_SELECT.onDeactivate();
         active.onDeactivate();
         active = CAMERA_MOVE;
     }

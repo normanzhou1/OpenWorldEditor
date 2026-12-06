@@ -100,6 +100,7 @@ public class CameraView extends View {
     private boolean shownDatumVisible;
     private ClientBlockPalette.PaletteEntry shownPaletteEntry;
     private boolean shownEyedropperArmed;
+    private int shownPaletteVersion = -1;
     private int shownHistoryVersion = -1;
     private int shownBlueprintVersion = -1;
     private int ticks;
@@ -568,11 +569,14 @@ public class CameraView extends View {
     }
 
     private void syncBlockPalette(boolean force) {
+        ClientBlockPalette.ensureLoaded();
         ClientBlockPalette.PaletteEntry selected = ClientBlockPalette.selectedEntry();
         boolean armed = ClientBlockPalette.isEyedropperArmed();
-        if (!force && selected.equals(shownPaletteEntry) && armed == shownEyedropperArmed) {
+        int palVer = ClientBlockPalette.version();
+        if (!force && palVer == shownPaletteVersion && selected.equals(shownPaletteEntry) && armed == shownEyedropperArmed) {
             return;
         }
+        shownPaletteVersion = palVer;
         shownPaletteEntry = selected;
         shownEyedropperArmed = armed;
 

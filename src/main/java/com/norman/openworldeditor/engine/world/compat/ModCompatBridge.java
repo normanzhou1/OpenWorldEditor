@@ -2,6 +2,7 @@ package com.norman.openworldeditor.engine.world.compat;
 
 import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
+import com.norman.openworldeditor.engine.core.telemetry.MachineTelemetry;
 import com.norman.openworldeditor.engine.core.volume.HorizontalTransform;
 import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
 import net.minecraft.core.BlockPos;
@@ -15,6 +16,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -115,6 +117,25 @@ public interface ModCompatBridge {
     /** Sanitizes/rebuilds server-side fill compat data for {@code targetState} from client bytes. */
     default CompoundTag sanitizeFillCompatTag(BlockState targetState, CompoundTag rawCompatTag) {
         return null;
+    }
+
+    /**
+     * Resolves all loaded world positions belonging to the same multiblock structure as
+     * {@code (pos, state)} (including the core and all dummy/folded cells), or an empty list
+     * if {@code state} is not a multiblock managed by this bridge.
+     */
+    default List<BlockPos> resolveMultiblockFootprint(Level level, BlockPos pos, BlockState state) {
+        return List.of();
+    }
+
+    /** Resolves a multiblock dummy/folded cell to its core position, or returns {@code pos}. */
+    default BlockPos resolveCorePos(Level level, BlockPos pos, BlockState state) {
+        return pos;
+    }
+
+    /** Collects read-only telemetry for {@code (pos, state)}, or empty if not owned/supported. */
+    default Optional<MachineTelemetry> inspectMachine(ServerLevel level, BlockPos pos, BlockState state) {
+        return Optional.empty();
     }
 
     /**

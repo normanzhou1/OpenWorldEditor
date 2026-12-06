@@ -5,6 +5,8 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NumericTag;
+import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
 
 import java.io.ByteArrayInputStream;
@@ -14,6 +16,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -27,18 +30,31 @@ public final class NbtSanitizer {
     private static final Set<String> PRESERVED_COMPAT_SUBTREES = Set.of("hbm_bulk");
 
     private static final Set<String> STRIPPED_SMART_KEYS = Set.of(
-            "Items",
-            "Inventory",
-            "FluidTanks",
-            "Energy",
+            "items",
+            "inventory",
+            "stacks",
+            "contents",
+            "fluid",
+            "fluids",
+            "tank",
+            "tanks",
+            "fluidtanks",
             "energy",
-            "Fuel",
-            "CookTime",
-            "BurnTime",
-            "RecordItem",
-            "Book",
-            "LootTable",
-            "LootTableSeed");
+            "energystorage",
+            "storedenergy",
+            "forgecaps",
+            "capabilities",
+            "fuel",
+            "cooktime",
+            "burntime",
+            "recorditem",
+            "book",
+            "loottable",
+            "loottableseed",
+            "lock",
+            "spawndata",
+            "spawnpotentials",
+            "command");
 
     private NbtSanitizer() {
     }
@@ -68,7 +84,16 @@ public final class NbtSanitizer {
             if (PRESERVED_COMPAT_SUBTREES.contains(key)) {
                 continue;
             }
-            if (STRIPPED_SMART_KEYS.contains(key)) {
+            if (STRIPPED_SMART_KEYS.contains(key.toLowerCase(Locale.ROOT))) {
+                if (toRemove == null) {
+                    toRemove = new ArrayList<>();
+                }
+                toRemove.add(key);
+                continue;
+            }
+            Tag child = tag.get(key);
+            if (child instanceof CompoundTag nested
+                    && (looksLikeItemStack(nested) || looksLikeFluidStack(nested))) {
                 if (toRemove == null) {
                     toRemove = new ArrayList<>();
                 }
@@ -94,14 +119,32 @@ public final class NbtSanitizer {
     }
 
     private static void stripList(ListTag list) {
-        for (int i = 0; i < list.size(); i++) {
+        for (int i = list.size() - 1; i >= 0; i--) {
             Tag element = list.get(i);
             if (element instanceof CompoundTag nested) {
-                stripSensitiveFields(nested);
+                if (looksLikeItemStack(nested) || looksLikeFluidStack(nested)) {
+                    list.remove(i);
+                } else {
+                    stripSensitiveFields(nested);
+                }
             } else if (element instanceof ListTag nestedList) {
                 stripList(nestedList);
             }
         }
+    }
+
+    private static boolean looksLikeItemStack(CompoundTag tag) {
+        return tag.get("id") instanceof StringTag
+                && (tag.get("count") instanceof NumericTag || tag.get("Count") instanceof NumericTag);
+    }
+
+    private static boolean looksLikeFluidStack(CompoundTag tag) {
+        boolean hasFluidId = tag.get("fluid") instanceof StringTag
+                || tag.get("Fluid") instanceof StringTag
+                || tag.get("FluidName") instanceof StringTag;
+        boolean hasAmount = tag.get("amount") instanceof NumericTag
+                || tag.get("Amount") instanceof NumericTag;
+        return hasFluidId && hasAmount;
     }
 
     public static byte[] encodeTag(CompoundTag tag) {

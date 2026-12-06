@@ -117,6 +117,10 @@ public class ViewportElement extends UIElement {
             }
             case MIDDLE_BUTTON -> EditorCameraController.beginLook(client, event.x, event.y);
             case RIGHT_BUTTON -> {
+                if (!ClientBlueprintPreview.isPreviewActive()
+                        && EditorTools.active().onRightDown(client, event.x, event.y)) {
+                    break;
+                }
                 // A locked view (top / left / right) refuses rotation: the view cube is the way back
                 // to free navigation, and the locked directions are what the dedicated views mean.
                 if (EditorCameraController.canOrbit()) {
@@ -161,7 +165,13 @@ public class ViewportElement extends UIElement {
                 }
             }
             case MIDDLE_BUTTON -> EditorCameraController.endLook();
-            case RIGHT_BUTTON -> EditorCameraController.endOrbit();
+            case RIGHT_BUTTON -> {
+                if (!ClientBlueprintPreview.isPreviewActive()
+                        && EditorTools.active().onRightUp(client, event.x, event.y)) {
+                    break;
+                }
+                EditorCameraController.endOrbit();
+            }
             default -> {
                 return;
             }

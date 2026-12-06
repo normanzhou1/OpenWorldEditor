@@ -111,16 +111,26 @@ public class StatusBarView extends View {
                         "    ·    " + prefix + "基准平面 Y=" + EditorTools.FOUNDATION.datumY()));
             } else if (EditorTools.active() == EditorTools.PLACEMENT) {
                 var p = EditorTools.PLACEMENT;
-                boolean bp = p.mode() == PlacementTool.Mode.BLUEPRINT && p.hasBlueprint();
-                String modeStr = bp ? "[蓝图 间距" + p.tilingSpacing() + "]" : "[单方块]";
-                String snap = p.isAirTargetMode()
-                        ? "浮空 " + Math.round(p.airTargetDistance()) + " 格"
-                        : (bp ? "地形/绿网贴合" : "邻格/绿网吸附");
-                String stroke = p.isStroking()
-                        ? " · 虚影 " + p.previewOrigins().size() + (bp ? " 份" : " 格")
-                        : "";
-                String conflict = p.totalConflictCount() > 0 ? " · 冲突 " + p.totalConflictCount() + " 格" : "";
-                text = text.copy().append(Component.literal("    ·    " + modeStr + " " + snap + stroke + conflict));
+                if (p.isEraseModeActive()) {
+                    String eraseLabel = p.eraseMode() == PlacementTool.EraseMode.CHAIN_ERASE
+                            ? "[连锁擦除 左Shift+Ctrl+右键]"
+                            : "[擦除模式 Ctrl+右键]";
+                    String countStr = p.totalEraseCount() > 0
+                            ? " · 标红 " + p.totalEraseCount() + " 格"
+                            : " · 指向待擦除方块";
+                    text = text.copy().append(Component.literal("    ·    " + eraseLabel + countStr));
+                } else {
+                    boolean bp = p.mode() == PlacementTool.Mode.BLUEPRINT && p.hasBlueprint();
+                    String modeStr = bp ? "[蓝图 间距" + p.tilingSpacing() + "]" : "[单方块]";
+                    String snap = p.isAirTargetMode()
+                            ? "浮空 " + Math.round(p.airTargetDistance()) + " 格"
+                            : (bp ? "地形/绿网贴合" : "邻格/绿网吸附");
+                    String stroke = p.isStroking()
+                            ? " · 虚影 " + p.previewOrigins().size() + (bp ? " 份" : " 格")
+                            : "";
+                    String conflict = p.totalConflictCount() > 0 ? " · 冲突 " + p.totalConflictCount() + " 格" : "";
+                    text = text.copy().append(Component.literal("    ·    " + modeStr + " " + snap + stroke + conflict));
+                }
             } else if (EditorTools.active() == EditorTools.PIPE_ROUTE) {
                 var r = EditorTools.PIPE_ROUTE;
                 String snap = r.isAirTargetMode()

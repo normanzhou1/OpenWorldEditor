@@ -13,11 +13,13 @@ import com.norman.openworldeditor.engine.core.blueprint.BlueprintStorage;
 import com.norman.openworldeditor.engine.core.blueprint.BomCalculator;
 import com.norman.openworldeditor.engine.core.blueprint.CopyStrategy;
 import com.norman.openworldeditor.engine.core.placement.BlueprintTerrainFitter;
+import com.norman.openworldeditor.engine.core.placement.ChainErasePlanner;
 import com.norman.openworldeditor.engine.core.placement.PlacementStrokePlanner;
 import com.norman.openworldeditor.engine.core.volume.HorizontalTransform;
 import com.norman.openworldeditor.engine.core.volume.PalettedVolume;
 import com.norman.openworldeditor.engine.world.BlockStateCodecHelper;
 import com.norman.openworldeditor.engine.world.BlockStateTransformHelper;
+import com.norman.openworldeditor.engine.world.SoftReplaceableBlocks;
 import com.norman.openworldeditor.engine.world.compat.ModCompatRegistry;
 import com.norman.openworldeditor.network.protocol.ClientEditorState;
 import net.minecraft.client.Minecraft;
@@ -32,6 +34,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -53,6 +56,12 @@ public final class PlacementTool implements EditorTool {
         FILE,
         CLIPBOARD,
         PALETTE_MULTIBLOCK
+    }
+
+    public enum EraseMode {
+        NONE,
+        ERASE,
+        CHAIN_ERASE
     }
 
     private static final double AIR_MIN_DISTANCE = 2.0;
@@ -81,6 +90,13 @@ public final class PlacementTool implements EditorTool {
     private int conflictingStampCount;
     private int totalConflictCount;
 
+    private EraseMode eraseMode = EraseMode.NONE;
+    private boolean eraseStroking;
+    private final List<BlockPos> erasePreviewCells = new ArrayList<>();
+    private int totalEraseCount;
+    private BlockPos lastEraseHoverPos;
+    private EraseMode lastEraseHoverMode = EraseMode.NONE;
+
     private BlockState cachedBlockState;
     private HorizontalTransform cachedBlockTransform;
     private BlueprintPreviewMesh cachedBlockMesh;
@@ -96,6 +112,7 @@ public final class PlacementTool implements EditorTool {
     private ClientBlockPalette.PaletteEntry syncedPaletteEntry;
     private PalettedVolume<BlockState, CompoundTag> cachedTransformedVolume;
     private HorizontalTransform cachedTransformedTx;
+    private BlueprintPreviewMesh.IncrementalBaker blueprintBaker;
     private BlueprintPreviewMesh cachedBlueprintMesh;
     private int uiVersion;
 
@@ -451,6 +468,7 @@ public final class PlacementTool implements EditorTool {
         cachedBlockMesh = null;
         cachedTransformedVolume = null;
         cachedTransformedTx = null;
+        blueprintBaker = null;
         cachedBlueprintMesh = null;
     }
 
@@ -470,6 +488,26 @@ public final class PlacementTool implements EditorTool {
         return totalConflictCount;
     }
 
+    public EraseMode eraseMode() {
+        return eraseMode;
+    }
+
+    public boolean isEraseModeActive() {
+        return eraseStroking || eraseMode != EraseMode.NONE;
+    }
+
+    public boolean isEraseStroking() {
+        return eraseStroking;
+    }
+
+    public List<BlockPos> erasePreviewCells() {
+        return erasePreviewCells;
+    }
+
+    public int totalEraseCount() {
+        return totalEraseCount;
+    }
+
     public BlockState effectiveBlockState() {
         return BlockStateTransformHelper.transformState(ClientBlockPalette.selected(), transform);
     }
@@ -484,8 +522,22 @@ public final class PlacementTool implements EditorTool {
             if (cachedBlueprintMesh != null && transform.equals(cachedTransformedTx)) {
                 return cachedBlueprintMesh;
             }
-            cachedBlueprintMesh = BlueprintPreviewMesh.bake(client, vol);
-            return cachedBlueprintMesh;
+            long cells = (long) vol.sizeX() * vol.sizeY() * vol.sizeZ();
+            if (cells <= BlueprintPreviewMesh.INCREMENTAL_THRESHOLD_CELLS) {
+                cachedBlueprintMesh = BlueprintPreviewMesh.bake(client, vol);
+                blueprintBaker = null;
+                return cachedBlueprintMesh;
+            }
+            if (blueprintBaker == null) {
+                blueprintBaker = new BlueprintPreviewMesh.IncrementalBaker(client, vol);
+            }
+            blueprintBaker.step(BlueprintPreviewMesh.DEFAULT_SLICE_NANOS, BlueprintPreviewMesh.DEFAULT_SLICE_BLOCKS);
+            if (blueprintBaker.isComplete()) {
+                cachedBlueprintMesh = blueprintBaker.completedMesh();
+                blueprintBaker = null;
+                return cachedBlueprintMesh;
+            }
+            return blueprintBaker.snapshotMesh();
         }
         BlockState effective = effectiveBlockState();
         if (effective.isAir()) {
@@ -513,19 +565,29 @@ public final class PlacementTool implements EditorTool {
             cachedTransformedVolume = BlockStateTransformHelper.transformVolume(
                     baseBlueprintVolume, transform, CopyStrategy.FULL_DATA);
             cachedTransformedTx = transform;
+            blueprintBaker = null;
             cachedBlueprintMesh = null;
         }
         return cachedTransformedVolume;
     }
 
     public void cancelStroke() {
-        if (!stroking) {
-            return;
+        boolean changed = false;
+        if (stroking) {
+            stroking = false;
+            strokePlanner.clear();
+            rebuildPreviewOrigins(Minecraft.getInstance());
+            changed = true;
         }
-        stroking = false;
-        strokePlanner.clear();
-        rebuildPreviewOrigins(Minecraft.getInstance());
-        uiVersion++;
+        if (eraseStroking) {
+            eraseStroking = false;
+            strokePlanner.clear();
+            clearEraseState();
+            changed = true;
+        }
+        if (changed) {
+            uiVersion++;
+        }
     }
 
     public void resetSessionState() {
@@ -597,14 +659,84 @@ public final class PlacementTool implements EditorTool {
     }
 
     @Override
+    public boolean onRightDown(Minecraft client, double mouseX, double mouseY) {
+        if (client == null || client.level == null) {
+            return false;
+        }
+        EraseMode activeErase = detectEraseMode(client);
+        if (activeErase == EraseMode.NONE) {
+            return false;
+        }
+        if (ClientHistoryManager.isServerBusy()) {
+            if (client.player != null) {
+                client.player.sendOverlayMessage(Component.translatable("message.openworldeditor.edit_busy"));
+            }
+            return true;
+        }
+        if (activeErase == EraseMode.CHAIN_ERASE) {
+            eraseMode = EraseMode.CHAIN_ERASE;
+            updateChainEraseHover(client, mouseX, mouseY, true);
+            commitChainErase(client);
+            return true;
+        }
+        BlockPos hit = ViewportPicking.pickBlock(client, mouseX, mouseY, ViewportPicking.REACH_BLOCKS);
+        eraseMode = EraseMode.ERASE;
+        if (hit == null) {
+            erasePreviewCells.clear();
+            totalEraseCount = 0;
+            return true;
+        }
+        hoveredOrigin = hit;
+        eraseStroking = true;
+        if (mode == Mode.BLUEPRINT && hasBlueprint()) {
+            strokePlanner.beginBlueprintStroke(
+                    hit.getX(), hit.getY(), hit.getZ(),
+                    currentSizeX(), currentSizeY(), currentSizeZ(),
+                    tilingSpacing);
+        } else {
+            strokePlanner.beginBlockStroke(hit.getX(), hit.getY(), hit.getZ());
+        }
+        rebuildErasePreviewCells(client);
+        uiVersion++;
+        return true;
+    }
+
+    @Override
+    public boolean onRightUp(Minecraft client, double mouseX, double mouseY) {
+        if (eraseStroking) {
+            commitEraseStroke(client);
+            return true;
+        }
+        return false;
+    }
+
+    @Override
     public boolean onMouseMove(Minecraft client, double mouseX, double mouseY) {
         if (stroking) {
             updateStrokeFromCursor(client, mouseX, mouseY);
             return true;
         }
+        if (eraseStroking) {
+            updateEraseStrokeFromCursor(client, mouseX, mouseY);
+            return true;
+        }
         if (!EditorCameraController.isLooking()
                 && !EditorCameraController.isOrbiting()
                 && !EditorCameraController.isPanning()) {
+            EraseMode nextErase = detectEraseMode(client);
+            if (nextErase != EraseMode.NONE) {
+                eraseMode = nextErase;
+                if (nextErase == EraseMode.CHAIN_ERASE) {
+                    updateChainEraseHover(client, mouseX, mouseY, false);
+                } else {
+                    updateSingleEraseHover(client, mouseX, mouseY);
+                }
+                return false;
+            }
+            if (eraseMode != EraseMode.NONE) {
+                clearEraseState();
+                uiVersion++;
+            }
             updateTargetFromCursor(client, mouseX, mouseY);
         }
         return false;
@@ -629,10 +761,36 @@ public final class PlacementTool implements EditorTool {
             updateStrokeFromCursor(client, mouseX, mouseY);
             return;
         }
+        if (eraseStroking) {
+            boolean rightDown = isRightButtonDown(client);
+            if (!rightDown) {
+                commitEraseStroke(client);
+                return;
+            }
+            updateEraseStrokeFromCursor(client, mouseX, mouseY);
+            return;
+        }
         syncPaletteMultiblock(client);
         if (!EditorCameraController.isLooking()
                 && !EditorCameraController.isOrbiting()
                 && !EditorCameraController.isPanning()) {
+            EraseMode nextErase = detectEraseMode(client);
+            if (nextErase != EraseMode.NONE) {
+                if (eraseMode != nextErase) {
+                    eraseMode = nextErase;
+                    uiVersion++;
+                }
+                if (nextErase == EraseMode.CHAIN_ERASE) {
+                    updateChainEraseHover(client, mouseX, mouseY, false);
+                } else {
+                    updateSingleEraseHover(client, mouseX, mouseY);
+                }
+                return;
+            }
+            if (eraseMode != EraseMode.NONE) {
+                clearEraseState();
+                uiVersion++;
+            }
             updateTargetFromCursor(client, mouseX, mouseY);
         }
     }
@@ -640,6 +798,7 @@ public final class PlacementTool implements EditorTool {
     @Override
     public void onDeactivate() {
         stroking = false;
+        eraseStroking = false;
         strokePlanner.clear();
         hoveredOrigin = null;
         hoveredSnappedToDatum = false;
@@ -648,6 +807,7 @@ public final class PlacementTool implements EditorTool {
         conflictingStampOrigins.clear();
         conflictingStampCount = 0;
         totalConflictCount = 0;
+        clearEraseState();
         airTargetMode = false;
     }
 
@@ -677,7 +837,8 @@ public final class PlacementTool implements EditorTool {
                     return hintY;
                 }
                 return BlueprintTerrainFitter.fitY(ox, hintY, oz, sx, sy, sz,
-                        (x, y, z) -> !client.level.getBlockState(probe.set(x, y, z)).isAir());
+                        (x, y, z) -> !SoftReplaceableBlocks.isSoftReplaceable(
+                                client.level.getBlockState(probe.set(x, y, z))));
             });
         } else {
             strokePlanner.advanceBlockStroke(target.getX(), target.getY(), target.getZ());
@@ -805,7 +966,7 @@ public final class PlacementTool implements EditorTool {
                                 continue;
                             }
                             probe.set(origin.getX() + lx, wy, wz);
-                            if (!client.level.getBlockState(probe).isAir()) {
+                            if (!SoftReplaceableBlocks.isSoftReplaceable(client.level.getBlockState(probe))) {
                                 totalConflictCount++;
                                 stampConflict = true;
                                 if (perStampShown < 1024 && conflictCells.size() < 4096) {
@@ -824,7 +985,7 @@ public final class PlacementTool implements EditorTool {
             return;
         }
         for (BlockPos pos : previewOrigins) {
-            if (!client.level.getBlockState(pos).isAir()) {
+            if (!SoftReplaceableBlocks.isSoftReplaceable(client.level.getBlockState(pos))) {
                 totalConflictCount++;
                 if (conflictCells.size() < 4096) {
                     conflictCells.add(pos);
@@ -871,7 +1032,8 @@ public final class PlacementTool implements EditorTool {
             int oz = solid.pos().getZ() - sz / 2;
             BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
             int fittedY = BlueprintTerrainFitter.fitY(ox, solid.surfaceY(), oz, sx, sy, sz,
-                    (x, y, z) -> !client.level.getBlockState(probe.set(x, y, z)).isAir());
+                    (x, y, z) -> !SoftReplaceableBlocks.isSoftReplaceable(
+                            client.level.getBlockState(probe.set(x, y, z))));
             return new BlockPos(ox, fittedY, oz);
         }
 
@@ -919,5 +1081,260 @@ public final class PlacementTool implements EditorTool {
 
     private static double clampAirDistance(double d) {
         return Math.max(AIR_MIN_DISTANCE, Math.min(AIR_MAX_DISTANCE, d));
+    }
+
+    private static EraseMode detectEraseMode(Minecraft client) {
+        if (client == null || client.getWindow() == null) {
+            return EraseMode.NONE;
+        }
+        var window = client.getWindow();
+        boolean ctrlDown = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_CONTROL)
+                || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_CONTROL);
+        if (!ctrlDown) {
+            return EraseMode.NONE;
+        }
+        boolean leftShiftDown = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_SHIFT);
+        return leftShiftDown ? EraseMode.CHAIN_ERASE : EraseMode.ERASE;
+    }
+
+    private static boolean isRightButtonDown(Minecraft client) {
+        if (client == null || client.getWindow() == null) {
+            return false;
+        }
+        long handle = client.getWindow().handle();
+        return handle != 0L && GLFW.glfwGetMouseButton(handle, GLFW.GLFW_MOUSE_BUTTON_RIGHT) == GLFW.GLFW_PRESS;
+    }
+
+    private void clearEraseState() {
+        eraseMode = EraseMode.NONE;
+        eraseStroking = false;
+        erasePreviewCells.clear();
+        totalEraseCount = 0;
+        lastEraseHoverPos = null;
+        lastEraseHoverMode = EraseMode.NONE;
+    }
+
+    private void updateSingleEraseHover(Minecraft client, double mouseX, double mouseY) {
+        if (client == null || client.level == null) {
+            return;
+        }
+        BlockPos hit = ViewportPicking.pickBlock(client, mouseX, mouseY, ViewportPicking.REACH_BLOCKS);
+        if (Objects.equals(hit, lastEraseHoverPos) && lastEraseHoverMode == EraseMode.ERASE) {
+            return;
+        }
+        lastEraseHoverPos = hit;
+        lastEraseHoverMode = EraseMode.ERASE;
+        hoveredOrigin = hit;
+        rebuildErasePreviewCells(client);
+    }
+
+    private void updateChainEraseHover(Minecraft client, double mouseX, double mouseY, boolean force) {
+        if (client == null || client.level == null) {
+            return;
+        }
+        BlockPos hit = ViewportPicking.pickBlock(client, mouseX, mouseY, ViewportPicking.REACH_BLOCKS);
+        if (!force && Objects.equals(hit, lastEraseHoverPos) && lastEraseHoverMode == EraseMode.CHAIN_ERASE) {
+            return;
+        }
+        lastEraseHoverPos = hit;
+        lastEraseHoverMode = EraseMode.CHAIN_ERASE;
+        hoveredOrigin = hit;
+        erasePreviewCells.clear();
+        totalEraseCount = 0;
+        if (hit == null) {
+            return;
+        }
+        BlockState seedState = client.level.getBlockState(hit);
+        if (seedState.isAir()) {
+            return;
+        }
+        CompoundTag seedCompat = ModCompatRegistry.captureClientFillData(client.level, hit, seedState);
+        BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
+        List<int[]> connected = ChainErasePlanner.collectConnected(
+                hit.getX(), hit.getY(), hit.getZ(),
+                ChainErasePlanner.DEFAULT_MAX_BLOCKS,
+                (x, y, z) -> {
+                    probe.set(x, y, z);
+                    BlockState candidate = client.level.getBlockState(probe);
+                    if (!candidate.is(seedState.getBlock())) {
+                        return false;
+                    }
+                    if (seedCompat != null) {
+                        CompoundTag candCompat = ModCompatRegistry.captureClientFillData(client.level, probe, candidate);
+                        return Objects.equals(seedCompat, candCompat);
+                    }
+                    return true;
+                });
+        Set<BlockPos> expanded = new LinkedHashSet<>(connected.size());
+        for (int[] c : connected) {
+            BlockPos p = new BlockPos(c[0], c[1], c[2]);
+            BlockState st = client.level.getBlockState(p);
+            if (!st.isAir()) {
+                expanded.addAll(ModCompatRegistry.resolveWholeStructurePositions(client.level, p, st));
+            }
+        }
+        int added = 0;
+        for (BlockPos p : expanded) {
+            if (added >= 4096) {
+                break;
+            }
+            erasePreviewCells.add(p);
+            added++;
+        }
+        totalEraseCount = expanded.size();
+    }
+
+    private void updateEraseStrokeFromCursor(Minecraft client, double mouseX, double mouseY) {
+        if (client == null || client.level == null) {
+            return;
+        }
+        BlockPos hit = ViewportPicking.pickBlock(client, mouseX, mouseY, ViewportPicking.REACH_BLOCKS);
+        if (hit == null) {
+            return;
+        }
+        hoveredOrigin = hit;
+        if (mode == Mode.BLUEPRINT && hasBlueprint()) {
+            strokePlanner.advanceBlueprintStroke(
+                    hit.getX(), hit.getY(), hit.getZ(),
+                    (ox, hintY, oz) -> hintY);
+        } else {
+            strokePlanner.advanceBlockStroke(hit.getX(), hit.getY(), hit.getZ());
+        }
+        rebuildErasePreviewCells(client);
+        uiVersion++;
+    }
+
+    private void rebuildErasePreviewCells(Minecraft client) {
+        erasePreviewCells.clear();
+        totalEraseCount = 0;
+        List<BlockPos> collected = collectEraseCells(client, eraseStroking, 4096);
+        erasePreviewCells.addAll(collected);
+        totalEraseCount = collected.size();
+    }
+
+    private List<BlockPos> collectEraseCells(Minecraft client, boolean fromStroke, int maxCells) {
+        if (client == null || client.level == null) {
+            return List.of();
+        }
+        Set<BlockPos> unique = new LinkedHashSet<>();
+        if (mode == Mode.BLUEPRINT && hasBlueprint()) {
+            int sx = currentSizeX();
+            int sy = currentSizeY();
+            int sz = currentSizeZ();
+            List<BlockPos> origins = new ArrayList<>();
+            if (fromStroke) {
+                for (var s : strokePlanner.blueprintStamps()) {
+                    origins.add(new BlockPos(s.ox(), s.oy(), s.oz()));
+                }
+            } else if (hoveredOrigin != null) {
+                origins.add(hoveredOrigin);
+            }
+            BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
+            for (BlockPos o : origins) {
+                int startX = o.getX() - sx / 2;
+                int startZ = o.getZ() - sz / 2;
+                for (int ly = 0; ly < sy; ly++) {
+                    for (int lz = 0; lz < sz; lz++) {
+                        for (int lx = 0; lx < sx; lx++) {
+                            probe.set(startX + lx, o.getY() + ly, startZ + lz);
+                            BlockState st = client.level.getBlockState(probe);
+                            if (!st.isAir()) {
+                                unique.addAll(ModCompatRegistry.resolveWholeStructurePositions(
+                                        client.level, probe.immutable(), st));
+                                if (unique.size() >= maxCells) {
+                                    break;
+                                }
+                            }
+                        }
+                        if (unique.size() >= maxCells) {
+                            break;
+                        }
+                    }
+                    if (unique.size() >= maxCells) {
+                        break;
+                    }
+                }
+                if (unique.size() >= maxCells) {
+                    break;
+                }
+            }
+        } else {
+            List<BlockPos> points = new ArrayList<>();
+            if (fromStroke) {
+                for (var p : strokePlanner.blockPoints()) {
+                    points.add(new BlockPos(p.x(), p.y(), p.z()));
+                }
+            } else if (hoveredOrigin != null) {
+                points.add(hoveredOrigin);
+            }
+            for (BlockPos p : points) {
+                BlockState st = client.level.getBlockState(p);
+                if (!st.isAir()) {
+                    unique.addAll(ModCompatRegistry.resolveWholeStructurePositions(client.level, p, st));
+                    if (unique.size() >= maxCells) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (unique.size() <= maxCells) {
+            return List.copyOf(unique);
+        }
+        List<BlockPos> capped = new ArrayList<>(maxCells);
+        for (BlockPos p : unique) {
+            capped.add(p);
+            if (capped.size() >= maxCells) {
+                break;
+            }
+        }
+        return List.copyOf(capped);
+    }
+
+    private void commitEraseStroke(Minecraft client) {
+        List<BlockPos> toErase = collectEraseCells(client, true, 65536);
+        eraseStroking = false;
+        strokePlanner.clear();
+        submitEraseCells(client, toErase, "擦除");
+        erasePreviewCells.clear();
+        totalEraseCount = 0;
+        lastEraseHoverPos = null;
+        uiVersion++;
+    }
+
+    private void commitChainErase(Minecraft client) {
+        if (erasePreviewCells.isEmpty()) {
+            return;
+        }
+        submitEraseCells(client, erasePreviewCells, "连锁擦除");
+        erasePreviewCells.clear();
+        totalEraseCount = 0;
+        lastEraseHoverPos = null;
+        uiVersion++;
+    }
+
+    private void submitEraseCells(Minecraft client, List<BlockPos> cells, String verb) {
+        if (cells == null || cells.isEmpty() || client == null || client.level == null) {
+            return;
+        }
+        if (ClientHistoryManager.isServerBusy()) {
+            if (client.player != null) {
+                client.player.sendOverlayMessage(Component.translatable("message.openworldeditor.edit_busy"));
+            }
+            return;
+        }
+        int limit = Math.min(cells.size(), 65536);
+        long[] packed = new long[limit];
+        for (int i = 0; i < limit; i++) {
+            BlockPos p = cells.get(i);
+            packed[i] = BlockPos.asLong(p.getX(), p.getY(), p.getZ());
+        }
+        String summary = String.format("%s %d 格", verb, limit);
+        ClientHistoryManager.markServerRequestStarted();
+        EditorClientNetwork.sendPlaceBlocks(
+                BlockStateCodecHelper.toBlockStateId(Blocks.AIR.defaultBlockState()),
+                new byte[0],
+                packed,
+                true,
+                summary);
     }
 }
