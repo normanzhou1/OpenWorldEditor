@@ -653,6 +653,7 @@ public class CameraView extends View {
                 case BLOCK -> "[方块] ";
                 case SELECTION -> "[选区] ";
                 case CAMERA -> "[视角] ";
+                case PIPE_ORDER -> "[管线] ";
             };
             historyList.addScrollViewChild(historyRow(i, i == cursor, i > cursor, prefix + entry.label()));
         }

@@ -50,7 +50,8 @@ public final class EditorKeybinds {
     private static boolean pasteWasDown;
     private static boolean moveWasDown;
     private static boolean rotateWasDown;
-    private static boolean pipeToggleXzWasDown;
+    private static boolean pipeSwapFirstWasDown;
+    private static boolean pipeSwapSecondWasDown;
     private static boolean mirrorWasDown;
     private static boolean nudgeNegXWasDown;
     private static boolean nudgePosXWasDown;
@@ -258,19 +259,12 @@ public final class EditorKeybinds {
         }
         lockSelectionWasDown = downEnter;
 
-        boolean downClear = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_DELETE)
-                || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_BACKSPACE);
+        boolean downClear = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_DELETE);
         if (downClear && !clearSelectionWasDown) {
             if (ClientBlueprintPreview.isPreviewActive()) {
                 ClientBlueprintPreview.cancel();
             } else {
-                boolean hasAnySelection = EditorTools.BOX_SELECT.liveDisplayBox() != null
-                        || EditorTools.BOX_SELECT.isAwaitingSecondCorner()
-                        || ClientSelectionState.current().present()
-                        || !ClientSelectionState.current().note().isEmpty();
-                if (hasAnySelection) {
-                    EditorTools.BOX_SELECT.clearSelection();
-                }
+                ClientBlockPalette.requestClearSelection(client);
             }
         }
         clearSelectionWasDown = downClear;
@@ -410,11 +404,17 @@ public final class EditorKeybinds {
         }
         mirrorWasDown = downF;
 
-        boolean downG = pipeToolActive && !ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_G);
-        if (downG && !pipeToggleXzWasDown) {
-            EditorTools.PIPE_ROUTE.toggleHorizontalPriority();
+        boolean downSwapFirst = pipeToolActive && !ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_G);
+        if (downSwapFirst && !pipeSwapFirstWasDown) {
+            EditorTools.PIPE_ROUTE.swapFirstPriority();
         }
-        pipeToggleXzWasDown = downG;
+        pipeSwapFirstWasDown = downSwapFirst;
+
+        boolean downSwapSecond = pipeToolActive && ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_G);
+        if (downSwapSecond && !pipeSwapSecondWasDown) {
+            EditorTools.PIPE_ROUTE.swapSecondPriority();
+        }
+        pipeSwapSecondWasDown = downSwapSecond;
 
         if (!fineTuneActive) {
             nudgeNegXWasDown = false;
@@ -454,7 +454,8 @@ public final class EditorKeybinds {
 
     private static void resetPreviewTransformKeyState() {
         rotateWasDown = false;
-        pipeToggleXzWasDown = false;
+        pipeSwapFirstWasDown = false;
+        pipeSwapSecondWasDown = false;
         mirrorWasDown = false;
         nudgeNegXWasDown = false;
         nudgePosXWasDown = false;

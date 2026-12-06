@@ -16,9 +16,9 @@ import java.util.List;
 /**
  * Single-block / multiblock-machine selector & inspector tool (hotkey {@code 6}):
  * <ul>
- *   <li>Left-click selects the entire block or multiblock machine footprint into the active
- *       selection box so the player can immediately {@code Ctrl+C/X/M/R/F}.</li>
- *   <li>{@code Alt + Left-click} opens a read-only telemetry window for the targeted machine.</li>
+ *   <li>Left-click opens the machine GUI (or telemetry window).</li>
+ *   <li>{@code Alt + Left-click} selects the entire block or multiblock machine footprint into the
+ *       active selection box so the player can immediately {@code Ctrl+C/X/M/R/F}.</li>
  * </ul>
  */
 public final class InspectSelectTool implements EditorTool {
@@ -90,7 +90,7 @@ public final class InspectSelectTool implements EditorTool {
         var window = client.getWindow();
         boolean altDown = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_ALT)
                 || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_ALT);
-        if (altDown) {
+        if (!altDown) {
             if (directEmbeddedGuiMode) {
                 ClientTelemetryManager.requestOpenMachineGui(hit);
             } else {

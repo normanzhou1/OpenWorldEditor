@@ -6,6 +6,7 @@ import com.norman.client.tool.EditorTools;
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.openworldeditor.engine.core.history.EditorHistoryTimeline;
 import com.norman.openworldeditor.engine.core.history.HistoryEntryKind;
+import com.norman.openworldeditor.engine.core.placement.PipePathPlanner;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 import com.norman.openworldeditor.network.protocol.BlockEditResultPayload;
 import com.norman.openworldeditor.network.protocol.ClientSelectionState;
@@ -193,6 +194,18 @@ public final class ClientHistoryManager {
         version++;
     }
 
+    /** Records a pipe-route axis priority swap so {@code Ctrl+Z}/{@code Ctrl+Y} can replay it. */
+    public static void recordPipeOrderChange(
+            PipePathPlanner.BendOrder beforeOrder,
+            PipePathPlanner.BendOrder afterOrder,
+            String label) {
+        if (suppressRecording || beforeOrder == null || afterOrder == null || beforeOrder == afterOrder) {
+            return;
+        }
+        TIMELINE.record(ClientHistoryEntry.pipeOrderChange(label, beforeOrder, afterOrder));
+        version++;
+    }
+
     /** Steps one entry backward (`Ctrl+Z`), or reverts fine-tune placement back to coarse mode. */
     public static void undo(Minecraft client) {
         if (ClientBlueprintPreview.canRevertToCoarse()) {
@@ -233,6 +246,7 @@ public final class ClientHistoryManager {
         ClientHistoryEntry.CameraPose targetPose = null;
         boolean hasSelectionChange = false;
         BlockBox targetBox = null;
+        PipePathPlanner.BendOrder targetBendOrder = null;
 
         for (ClientHistoryEntry step : plan.steps()) {
             switch (step.kind()) {
@@ -246,6 +260,7 @@ public final class ClientHistoryManager {
                     hasSelectionChange = true;
                     targetBox = plan.undo() ? step.beforeBox() : step.afterBox();
                 }
+                case PIPE_ORDER -> targetBendOrder = plan.undo() ? step.beforeBendOrder() : step.afterBendOrder();
             }
         }
 
@@ -256,6 +271,9 @@ public final class ClientHistoryManager {
             }
             if (hasSelectionChange) {
                 applySelectionReplay(targetBox);
+            }
+            if (targetBendOrder != null) {
+                EditorTools.PIPE_ROUTE.applyBendOrderForReplay(targetBendOrder);
             }
         } finally {
             suppressRecording = false;

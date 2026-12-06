@@ -85,7 +85,8 @@ public class ToolBarView extends View {
     private final Label pipeAirLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.5f);
     private final Button pipeAirButton = smallActionButton("切换浮空选点 (X)");
     private final Button pipeBendButton = smallActionButton("拐向：先X后Z再Y (R)");
-    private final Button pipeToggleXzButton = smallActionButton("切换 X/Z 优先 (G)");
+    private final Button pipeSwapFirstButton = smallActionButton("交换第一优先 (G)");
+    private final Button pipeSwapSecondButton = smallActionButton("交换第二优先 (Ctrl+G)");
     private final Button pipeForceButton = smallActionButton("强制覆盖：关");
     private final Button pipeEndChainButton = smallActionButton("结束当前管线 (Esc)");
     private final Label pipeChainLabel = AxiomTheme.label(Component.empty(), AxiomTheme.TEXT_MUTED, 7.5f);
@@ -209,21 +210,21 @@ public class ToolBarView extends View {
         name.layout(layout -> layout.widthPercent(100));
         Button modeBtn = smallActionButton(
                 EditorTools.INSPECT_SELECT.isDirectEmbeddedGuiMode()
-                        ? "Alt+左键：直接弹操作浮窗 (方案A)"
-                        : "Alt+左键：先弹遥测小窗 (方案B)");
+                        ? "左键：直接弹操作浮窗 (方案A)"
+                        : "左键：先弹遥测小窗 (方案B)");
         modeBtn.setOnClick(e -> {
             EditorTools.INSPECT_SELECT.toggleDirectEmbeddedGuiMode();
             modeBtn.setText(Component.literal(
                     EditorTools.INSPECT_SELECT.isDirectEmbeddedGuiMode()
-                            ? "Alt+左键：直接弹操作浮窗 (方案A)"
-                            : "Alt+左键：先弹遥测小窗 (方案B)"));
+                            ? "左键：直接弹操作浮窗 (方案A)"
+                            : "左键：先弹遥测小窗 (方案B)"));
         });
         content.addChildren(
                 name,
                 modeBtn,
-                hint("左键点击：自动识别单方块或整台多方块机器并框选为当前选区"),
-                hint("框选后可直接 Ctrl+C / Ctrl+X / Ctrl+M / R / F 复制、移动或旋转"),
-                hint("Alt + 左键：视口内直接打开机器悬浮操作窗（窗口外可继续旋转/缩放/飞行）"));
+                hint("左键点击：视口内直接打开机器悬浮操作窗（窗口外可继续旋转/缩放/飞行）"),
+                hint("Alt + 左键：自动识别单方块或整台多方块机器并框选为当前选区"),
+                hint("框选后可直接 Ctrl+C / Ctrl+X / Ctrl+M / R / F 复制、移动或旋转"));
         return content;
     }
 
@@ -639,8 +640,12 @@ public class ToolBarView extends View {
             EditorTools.PIPE_ROUTE.cycleBendOrder();
             syncPipeRouteOptions(true);
         });
-        pipeToggleXzButton.setOnClick(e -> {
-            EditorTools.PIPE_ROUTE.toggleHorizontalPriority();
+        pipeSwapFirstButton.setOnClick(e -> {
+            EditorTools.PIPE_ROUTE.swapFirstPriority();
+            syncPipeRouteOptions(true);
+        });
+        pipeSwapSecondButton.setOnClick(e -> {
+            EditorTools.PIPE_ROUTE.swapSecondPriority();
             syncPipeRouteOptions(true);
         });
         pipeForceButton.setOnClick(e -> {
@@ -657,7 +662,8 @@ public class ToolBarView extends View {
                 pipeAirLabel,
                 pipeAirButton,
                 pipeBendButton,
-                pipeToggleXzButton,
+                pipeSwapFirstButton,
+                pipeSwapSecondButton,
                 pipeForceButton,
                 pipeChainLabel,
                 pipeEndChainButton,
