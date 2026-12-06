@@ -2,13 +2,14 @@ package com.norman.client.history;
 
 import com.norman.client.viewport.EditorCameraController;
 import com.norman.openworldeditor.engine.core.history.HistoryEntryKind;
+import com.norman.openworldeditor.engine.core.placement.PipePathPlanner;
 import com.norman.openworldeditor.engine.core.selection.BlockBox;
 
 import java.util.Objects;
 
 /**
  * Immutable entry in the unified client history timeline covering block transactions, selection
- * box changes, and camera pose transitions.
+ * box changes, camera pose transitions, and pipe-route axis priority swaps.
  */
 public record ClientHistoryEntry(
         HistoryEntryKind kind,
@@ -18,7 +19,9 @@ public record ClientHistoryEntry(
         BlockBox beforeBox,
         BlockBox afterBox,
         CameraPose beforePose,
-        CameraPose afterPose) {
+        CameraPose afterPose,
+        PipePathPlanner.BendOrder beforeBendOrder,
+        PipePathPlanner.BendOrder afterBendOrder) {
 
     public ClientHistoryEntry {
         Objects.requireNonNull(kind, "kind");
@@ -49,14 +52,19 @@ public record ClientHistoryEntry(
     }
 
     public static ClientHistoryEntry blockEdit(long txId, String label, long approxBytes) {
-        return new ClientHistoryEntry(HistoryEntryKind.BLOCK, label, approxBytes, txId, null, null, null, null);
+        return new ClientHistoryEntry(HistoryEntryKind.BLOCK, label, approxBytes, txId, null, null, null, null, null, null);
     }
 
     public static ClientHistoryEntry selectionChange(String label, BlockBox beforeBox, BlockBox afterBox) {
-        return new ClientHistoryEntry(HistoryEntryKind.SELECTION, label, 64L, 0L, beforeBox, afterBox, null, null);
+        return new ClientHistoryEntry(HistoryEntryKind.SELECTION, label, 64L, 0L, beforeBox, afterBox, null, null, null, null);
     }
 
     public static ClientHistoryEntry cameraMove(String label, CameraPose beforePose, CameraPose afterPose) {
-        return new ClientHistoryEntry(HistoryEntryKind.CAMERA, label, 96L, 0L, null, null, beforePose, afterPose);
+        return new ClientHistoryEntry(HistoryEntryKind.CAMERA, label, 96L, 0L, null, null, beforePose, afterPose, null, null);
+    }
+
+    public static ClientHistoryEntry pipeOrderChange(
+            String label, PipePathPlanner.BendOrder beforeOrder, PipePathPlanner.BendOrder afterOrder) {
+        return new ClientHistoryEntry(HistoryEntryKind.PIPE_ORDER, label, 64L, 0L, null, null, null, null, beforeOrder, afterOrder);
     }
 }

@@ -6,5 +6,6 @@ package com.norman.openworldeditor.engine.core.history;
 public enum HistoryEntryKind {
     BLOCK,
     SELECTION,
-    CAMERA
+    CAMERA,
+    PIPE_ORDER
 }

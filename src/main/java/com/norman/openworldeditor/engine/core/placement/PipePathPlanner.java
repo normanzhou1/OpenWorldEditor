@@ -13,7 +13,9 @@ public final class PipePathPlanner {
     public enum BendOrder {
         X_Z_Y("先X后Z再Y"),
         Z_X_Y("先Z后X再Y"),
+        X_Y_Z("先X后Y再Z"),
         Y_X_Z("先Y后X再Z"),
+        Z_Y_X("先Z后Y再X"),
         Y_Z_X("先Y后Z再X");
 
         private final String displayName;
@@ -31,11 +33,37 @@ public final class PipePathPlanner {
             return values[(ordinal() + 1) % values.length];
         }
 
+        /** Swaps the 1st and 2nd priority axes (key {@code G}). */
+        public BendOrder swapFirstPriority() {
+            return switch (this) {
+                case X_Z_Y -> Z_X_Y;
+                case Z_X_Y -> X_Z_Y;
+                case X_Y_Z -> Y_X_Z;
+                case Y_X_Z -> X_Y_Z;
+                case Z_Y_X -> Y_Z_X;
+                case Y_Z_X -> Z_Y_X;
+            };
+        }
+
+        /** Swaps the 2nd and 3rd priority axes (key {@code Ctrl+G}). */
+        public BendOrder swapSecondPriority() {
+            return switch (this) {
+                case X_Z_Y -> X_Y_Z;
+                case X_Y_Z -> X_Z_Y;
+                case Z_X_Y -> Z_Y_X;
+                case Z_Y_X -> Z_X_Y;
+                case Y_X_Z -> Y_Z_X;
+                case Y_Z_X -> Y_X_Z;
+            };
+        }
+
         /** Directly swaps horizontal X/Z axis priority while keeping vertical Y ordering intact. */
         public BendOrder toggleHorizontalPriority() {
             return switch (this) {
                 case X_Z_Y -> Z_X_Y;
                 case Z_X_Y -> X_Z_Y;
+                case X_Y_Z -> Z_Y_X;
+                case Z_Y_X -> X_Y_Z;
                 case Y_X_Z -> Y_Z_X;
                 case Y_Z_X -> Y_X_Z;
             };
@@ -182,7 +210,9 @@ public final class PipePathPlanner {
         char[] axes = switch (order) {
             case X_Z_Y -> new char[]{'X', 'Z', 'Y'};
             case Z_X_Y -> new char[]{'Z', 'X', 'Y'};
+            case X_Y_Z -> new char[]{'X', 'Y', 'Z'};
             case Y_X_Z -> new char[]{'Y', 'X', 'Z'};
+            case Z_Y_X -> new char[]{'Z', 'Y', 'X'};
             case Y_Z_X -> new char[]{'Y', 'Z', 'X'};
         };
         int[] target = {x1, y1, z1};

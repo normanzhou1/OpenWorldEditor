@@ -50,7 +50,8 @@ public final class EditorKeybinds {
     private static boolean pasteWasDown;
     private static boolean moveWasDown;
     private static boolean rotateWasDown;
-    private static boolean pipeToggleXzWasDown;
+    private static boolean pipeSwapFirstWasDown;
+    private static boolean pipeSwapSecondWasDown;
     private static boolean mirrorWasDown;
     private static boolean nudgeNegXWasDown;
     private static boolean nudgePosXWasDown;
@@ -82,7 +83,9 @@ public final class EditorKeybinds {
     }
 
     private static void pollFrameMode(Minecraft client) {
-        if (!EditorViewport.isActive() || EditorSession.isTextInputFocused()) {
+        if (!EditorViewport.isActive()
+                || EditorSession.isTextInputFocused()
+                || !EmbeddedMachineGuiHost.allowsEditorHotkeys(client)) {
             frameModeWasDown = false;
             return;
         }
@@ -96,7 +99,8 @@ public final class EditorKeybinds {
     private static void pollToolHotkeys(Minecraft client) {
         if (!EditorViewport.isActive()
                 || EditorSession.isTextInputFocused()
-                || EditorSession.isModalDialogOpen()) {
+                || EditorSession.isModalDialogOpen()
+                || !EmbeddedMachineGuiHost.allowsEditorHotkeys(client)) {
             tool1WasDown = false;
             tool2WasDown = false;
             tool3WasDown = false;
@@ -146,7 +150,8 @@ public final class EditorKeybinds {
     private static void pollToolActions(Minecraft client) {
         if (!EditorViewport.isActive()
                 || EditorSession.isTextInputFocused()
-                || EditorSession.isModalDialogOpen()) {
+                || EditorSession.isModalDialogOpen()
+                || !EmbeddedMachineGuiHost.allowsEditorHotkeys(client)) {
             airToggleWasDown = false;
             datumUpWasDown = false;
             datumDownWasDown = false;
@@ -205,38 +210,43 @@ public final class EditorKeybinds {
     private static void pollSelectionHotkeys(Minecraft client) {
         if (!EditorViewport.isActive()
                 || EditorSession.isTextInputFocused()
-                || EditorSession.isModalDialogOpen()) {
+                || EditorSession.isModalDialogOpen()
+                || !EmbeddedMachineGuiHost.allowsEditorHotkeys(client)) {
             lockSelectionWasDown = false;
             clearSelectionWasDown = false;
             escapeWasDown = false;
             return;
         }
         var window = client.getWindow();
-        boolean downEsc = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_ESCAPE);
-        if (downEsc && !escapeWasDown) {
-            if (ClientBlockPalette.isEyedropperArmed()) {
-                ClientBlockPalette.disarmEyedropper();
-            } else if (EditorTools.active() == EditorTools.FOUNDATION
-                    && EditorTools.FOUNDATION.isPickingDatumY()) {
-                EditorTools.FOUNDATION.togglePickingDatumY();
-            } else if (ClientBlueprintPreview.isPreviewActive()) {
-                ClientBlueprintPreview.cancel();
-            } else if (EditorTools.active() == EditorTools.PLACEMENT
-                    && (EditorTools.PLACEMENT.isStroking() || EditorTools.PLACEMENT.isEraseStroking())) {
-                EditorTools.PLACEMENT.cancelStroke();
-            } else if (EditorTools.active() == EditorTools.PIPE_ROUTE && EditorTools.PIPE_ROUTE.hasActiveChain()) {
-                EditorTools.PIPE_ROUTE.endChain();
-            } else {
-                boolean hasAnySelection = EditorTools.BOX_SELECT.liveDisplayBox() != null
-                        || EditorTools.BOX_SELECT.isAwaitingSecondCorner()
-                        || ClientSelectionState.current().present()
-                        || !ClientSelectionState.current().note().isEmpty();
-                if (hasAnySelection) {
-                    EditorTools.BOX_SELECT.clearSelection();
+        if (EmbeddedMachineGuiHost.isHostingActive()) {
+            escapeWasDown = false;
+        } else {
+            boolean downEsc = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_ESCAPE);
+            if (downEsc && !escapeWasDown) {
+                if (ClientBlockPalette.isEyedropperArmed()) {
+                    ClientBlockPalette.disarmEyedropper();
+                } else if (EditorTools.active() == EditorTools.FOUNDATION
+                        && EditorTools.FOUNDATION.isPickingDatumY()) {
+                    EditorTools.FOUNDATION.togglePickingDatumY();
+                } else if (ClientBlueprintPreview.isPreviewActive()) {
+                    ClientBlueprintPreview.cancel();
+                } else if (EditorTools.active() == EditorTools.PLACEMENT
+                        && (EditorTools.PLACEMENT.isStroking() || EditorTools.PLACEMENT.isEraseStroking())) {
+                    EditorTools.PLACEMENT.cancelStroke();
+                } else if (EditorTools.active() == EditorTools.PIPE_ROUTE && EditorTools.PIPE_ROUTE.hasActiveChain()) {
+                    EditorTools.PIPE_ROUTE.endChain();
+                } else {
+                    boolean hasAnySelection = EditorTools.BOX_SELECT.liveDisplayBox() != null
+                            || EditorTools.BOX_SELECT.isAwaitingSecondCorner()
+                            || ClientSelectionState.current().present()
+                            || !ClientSelectionState.current().note().isEmpty();
+                    if (hasAnySelection) {
+                        EditorTools.BOX_SELECT.clearSelection();
+                    }
                 }
             }
+            escapeWasDown = downEsc;
         }
-        escapeWasDown = downEsc;
 
         boolean downEnter = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_ENTER)
                 || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_KP_ENTER);
@@ -249,19 +259,12 @@ public final class EditorKeybinds {
         }
         lockSelectionWasDown = downEnter;
 
-        boolean downClear = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_DELETE)
-                || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_BACKSPACE);
+        boolean downClear = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_DELETE);
         if (downClear && !clearSelectionWasDown) {
             if (ClientBlueprintPreview.isPreviewActive()) {
                 ClientBlueprintPreview.cancel();
             } else {
-                boolean hasAnySelection = EditorTools.BOX_SELECT.liveDisplayBox() != null
-                        || EditorTools.BOX_SELECT.isAwaitingSecondCorner()
-                        || ClientSelectionState.current().present()
-                        || !ClientSelectionState.current().note().isEmpty();
-                if (hasAnySelection) {
-                    EditorTools.BOX_SELECT.clearSelection();
-                }
+                ClientBlockPalette.requestClearSelection(client);
             }
         }
         clearSelectionWasDown = downClear;
@@ -270,7 +273,8 @@ public final class EditorKeybinds {
     private static void pollEditAndHistoryHotkeys(Minecraft client) {
         if (!EditorViewport.isActive()
                 || EditorSession.isTextInputFocused()
-                || EditorSession.isModalDialogOpen()) {
+                || EditorSession.isModalDialogOpen()
+                || !EmbeddedMachineGuiHost.allowsEditorHotkeys(client)) {
             eyedropperWasDown = false;
             fillWasDown = false;
             undoWasDown = false;
@@ -400,11 +404,17 @@ public final class EditorKeybinds {
         }
         mirrorWasDown = downF;
 
-        boolean downG = pipeToolActive && !ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_G);
-        if (downG && !pipeToggleXzWasDown) {
-            EditorTools.PIPE_ROUTE.toggleHorizontalPriority();
+        boolean downSwapFirst = pipeToolActive && !ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_G);
+        if (downSwapFirst && !pipeSwapFirstWasDown) {
+            EditorTools.PIPE_ROUTE.swapFirstPriority();
         }
-        pipeToggleXzWasDown = downG;
+        pipeSwapFirstWasDown = downSwapFirst;
+
+        boolean downSwapSecond = pipeToolActive && ctrlDown && InputConstants.isKeyDown(window, GLFW.GLFW_KEY_G);
+        if (downSwapSecond && !pipeSwapSecondWasDown) {
+            EditorTools.PIPE_ROUTE.swapSecondPriority();
+        }
+        pipeSwapSecondWasDown = downSwapSecond;
 
         if (!fineTuneActive) {
             nudgeNegXWasDown = false;
@@ -444,7 +454,8 @@ public final class EditorKeybinds {
 
     private static void resetPreviewTransformKeyState() {
         rotateWasDown = false;
-        pipeToggleXzWasDown = false;
+        pipeSwapFirstWasDown = false;
+        pipeSwapSecondWasDown = false;
         mirrorWasDown = false;
         nudgeNegXWasDown = false;
         nudgePosXWasDown = false;

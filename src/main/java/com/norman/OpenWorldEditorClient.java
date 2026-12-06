@@ -2,6 +2,7 @@ package com.norman;
 
 import com.norman.client.EditorClientNetwork;
 import com.norman.client.EditorKeybinds;
+import com.norman.client.EmbeddedMachineGuiHost;
 import com.norman.client.ldlib.EditorSession;
 import com.norman.client.ldlib.LdlibImeBridge;
 import com.norman.client.viewport.BlueprintPreviewRenderer;
@@ -26,6 +27,7 @@ public class OpenWorldEditorClient {
     public OpenWorldEditorClient(ModContainer container, IEventBus modEventBus) {
         container.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
         EditorClientNetwork.register();
+        EmbeddedMachineGuiHost.register();
 
         // The editor keys are polled on the game bus; there is no KeyMapping to register because
         // right shift has to keep working while the editor screen (a screen) is open.

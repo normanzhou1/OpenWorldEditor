@@ -115,13 +115,44 @@ public final class PipeRouteTool implements EditorTool {
     }
 
     public void toggleHorizontalPriority() {
-        bendOrder = bendOrder.toggleHorizontalPriority();
+        swapFirstPriority();
+    }
+
+    /** Swaps the 1st and 2nd axis priority ({@code G}) and records an entry in history. */
+    public void swapFirstPriority() {
+        PipePathPlanner.BendOrder before = bendOrder;
+        PipePathPlanner.BendOrder after = before.swapFirstPriority();
+        applySwappedOrder(before, after, "铺线交换第一优先：" + after.displayName());
+    }
+
+    /** Swaps the 2nd and 3rd axis priority ({@code Ctrl+G}) and records an entry in history. */
+    public void swapSecondPriority() {
+        PipePathPlanner.BendOrder before = bendOrder;
+        PipePathPlanner.BendOrder after = before.swapSecondPriority();
+        applySwappedOrder(before, after, "铺线交换第二优先：" + after.displayName());
+    }
+
+    /** Applies a bend order during history undo/redo replay without recording a new history entry. */
+    public void applyBendOrderForReplay(PipePathPlanner.BendOrder order) {
+        if (order == null || order == bendOrder) {
+            return;
+        }
+        bendOrder = order;
+        rebuildPreview(Minecraft.getInstance());
+        uiVersion++;
+    }
+
+    private void applySwappedOrder(
+            PipePathPlanner.BendOrder before,
+            PipePathPlanner.BendOrder after,
+            String message) {
+        bendOrder = after;
+        ClientHistoryManager.recordPipeOrderChange(before, after, message);
         rebuildPreview(Minecraft.getInstance());
         uiVersion++;
         Minecraft client = Minecraft.getInstance();
         if (client != null && client.player != null) {
-            client.player.sendOverlayMessage(
-                    Component.literal("铺线水平优先已切换：" + bendOrder.displayName()));
+            client.player.sendOverlayMessage(Component.literal(message));
         }
     }
 

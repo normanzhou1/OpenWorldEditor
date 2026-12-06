@@ -85,4 +85,17 @@ class PipePathPlannerTest {
         assertEquals(PipePathPlanner.BendOrder.Y_X_Z,
                 PipePathPlanner.BendOrder.Y_Z_X.toggleHorizontalPriority());
     }
+
+    @Test
+    void swapFirstAndSecondPriorityReachAllSixPermutationsAndAreInvolutions() {
+        for (PipePathPlanner.BendOrder order : PipePathPlanner.BendOrder.values()) {
+            assertEquals(order, order.swapFirstPriority().swapFirstPriority());
+            assertEquals(order, order.swapSecondPriority().swapSecondPriority());
+        }
+        assertEquals(PipePathPlanner.BendOrder.Z_X_Y, PipePathPlanner.BendOrder.X_Z_Y.swapFirstPriority());
+        assertEquals(PipePathPlanner.BendOrder.X_Y_Z, PipePathPlanner.BendOrder.X_Z_Y.swapSecondPriority());
+        assertEquals(PipePathPlanner.BendOrder.Y_X_Z, PipePathPlanner.BendOrder.X_Y_Z.swapFirstPriority());
+        assertEquals(PipePathPlanner.BendOrder.Y_Z_X, PipePathPlanner.BendOrder.Y_X_Z.swapSecondPriority());
+        assertEquals(PipePathPlanner.BendOrder.Z_Y_X, PipePathPlanner.BendOrder.Y_Z_X.swapFirstPriority());
+    }
 }

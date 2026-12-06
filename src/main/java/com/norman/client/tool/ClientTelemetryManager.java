@@ -9,6 +9,7 @@ import net.minecraft.network.chat.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Pure client-side state manager for viewport machine telemetry windows (up to 4 simultaneous
@@ -34,8 +35,20 @@ public final class ClientTelemetryManager {
 
     private static final List<WindowEntry> ENTRIES = new ArrayList<>();
     private static int uiVersion = 1;
+    private static volatile Consumer<BlockPos> openMachineGuiHandler;
 
     private ClientTelemetryManager() {
+    }
+
+    public static void setOpenMachineGuiHandler(Consumer<BlockPos> handler) {
+        openMachineGuiHandler = handler;
+    }
+
+    public static void requestOpenMachineGui(BlockPos pos) {
+        Consumer<BlockPos> handler = openMachineGuiHandler;
+        if (handler != null && pos != null) {
+            handler.accept(pos);
+        }
     }
 
     public static int uiVersion() {

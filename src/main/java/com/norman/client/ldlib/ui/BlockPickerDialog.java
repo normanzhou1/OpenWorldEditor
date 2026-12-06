@@ -9,11 +9,13 @@ import com.lowdragmc.lowdraglib2.gui.ui.data.ScrollDisplay;
 import com.lowdragmc.lowdraglib2.gui.ui.data.ScrollerMode;
 import com.lowdragmc.lowdraglib2.gui.ui.data.TextWrap;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Button;
-import com.lowdragmc.lowdraglib2.gui.ui.elements.Dialog;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Label;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.ScrollerView;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.TextField;
+import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvent;
+import com.lowdragmc.lowdraglib2.gui.ui.event.UIEventListener;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
+import com.lowdragmc.lowdraglib2.gui.util.WindowDragHelper;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.norman.client.EditorClientNetwork;
 import com.norman.client.ldlib.LdlibImeBridge;
@@ -22,7 +24,7 @@ import com.norman.client.tool.CreativeBlockCatalog;
 import com.norman.openworldeditor.engine.world.compat.ModCompatRegistry;
 import dev.vfyjxf.taffy.style.AlignItems;
 import dev.vfyjxf.taffy.style.FlexDirection;
-import dev.vfyjxf.taffy.style.TaffyDimension;
+import dev.vfyjxf.taffy.style.TaffyPosition;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.Item;
@@ -36,14 +38,25 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Modal LDLib2 block picker featuring Minecraft creative-mode category tabs, tab-scoped Chinese/ID/
- * {@code @modid} search, a dense 9-column icon grid, and right-click pinning to the 27-slot
- * massive hotbar.
+ * Non-modal, draggable and resizable LDLib2 floating block/item picker featuring Minecraft
+ * creative-mode category tabs, tab-scoped Chinese/ID/{@code @modid} search, an adaptive item
+ * grid, right-click pinning to the 54-slot quickbar, and a live 36-slot player backpack panel.
  */
 public final class BlockPickerDialog {
 
-    private static final int GRID_COLUMNS = 9;
     private static final int MAX_RESULTS = 270;
+    private static final float MIN_WIDTH = 340.0f;
+    private static final float MAX_WIDTH = 760.0f;
+    private static final float MIN_HEIGHT = 260.0f;
+    private static final float MAX_HEIGHT = 560.0f;
+    private static final float DEFAULT_WIDTH = 452.0f;
+    private static final float DEFAULT_HEIGHT = 360.0f;
+
+    private static UIElement activeWindow;
+    private static Float savedLeft;
+    private static Float savedTop;
+    private static float savedWidth = DEFAULT_WIDTH;
+    private static float savedHeight = DEFAULT_HEIGHT;
 
     private BlockPickerDialog() {
     }
@@ -82,25 +95,149 @@ public final class BlockPickerDialog {
      * slot {@code targetQuickSlot} ({@code -1} to use active selection).
      */
     public static void showForSlot(ModularUI modularUI, int targetQuickSlot, Runnable onSelected) {
-        if (modularUI == null) {
+        if (modularUI == null || modularUI.ui == null || modularUI.ui.rootElement == null) {
             return;
         }
+        UIElement root = modularUI.ui.rootElement;
+        if (activeWindow != null) {
+            activeWindow.removeSelf();
+            activeWindow = null;
+        }
+
         Minecraft client = Minecraft.getInstance();
         List<CreativeBlockCatalog.CatalogTab> tabs = CreativeBlockCatalog.allItemTabs(client);
         String[] activeTabId = {CreativeBlockCatalog.ALL_TAB_ID};
         boolean[] blocksOnly = {targetQuickSlot >= 0};
 
-        Dialog dialog = new Dialog();
-        dialog.setTitle(targetQuickSlot >= 0
-                ? "选择方块绑定到槽位 #" + (targetQuickSlot + 1)
-                : "大背包与方块物品库（选方块 / 拿取物品进背包）");
-        dialog.width(TaffyDimension.length(452));
-        dialog.darkenBackground();
-        dialog.setClickOutsideClose(true);
+        float rootW = Math.max(400.0f, root.getSizeWidth());
+        float rootH = Math.max(300.0f, root.getSizeHeight());
+        float[] windowW = {Math.max(MIN_WIDTH, Math.min(Math.min(MAX_WIDTH, rootW - 16.0f), savedWidth))};
+        float[] windowH = {Math.max(MIN_HEIGHT, Math.min(Math.min(MAX_HEIGHT, rootH - 16.0f), savedHeight))};
+        float initLeft = savedLeft != null
+                ? Math.max(4.0f, Math.min(rootW - windowW[0] - 4.0f, savedLeft))
+                : Math.max(8.0f, (rootW - windowW[0]) * 0.5f);
+        float initTop = savedTop != null
+                ? Math.max(4.0f, Math.min(rootH - windowH[0] - 4.0f, savedTop))
+                : Math.max(8.0f, (rootH - windowH[0]) * 0.5f);
+        int[] currentCols = {columnsForWidth(windowW[0])};
+
+        var window = new UIElement();
+        activeWindow = window;
+        window.layout(layout -> layout
+                .positionType(TaffyPosition.ABSOLUTE)
+                .left(initLeft)
+                .top(initTop)
+                .width(windowW[0])
+                .height(windowH[0])
+                .flexDirection(FlexDirection.COLUMN)
+                .paddingAll(4)
+                .gapAll(4));
+        window.style(style -> style
+                .backgroundTexture(AxiomTheme.fill(AxiomTheme.PANEL_DARK))
+                .zIndex(60));
+        boolean[] resizing = {false};
+        float[] resizeStartMouseX = {0};
+        float[] resizeStartMouseY = {0};
+        float[] resizeStartW = {windowW[0]};
+        float[] resizeStartH = {windowH[0]};
+        Runnable[] refreshRef = new Runnable[1];
+
+        window.addEventListener(UIEvents.MOUSE_DOWN, UIEvent::stopPropagation);
+        window.addEventListener(UIEvents.MOUSE_UP, ev -> {
+            if (resizing[0]) {
+                resizing[0] = false;
+            }
+            ev.stopPropagation();
+        });
+        window.addEventListener(UIEvents.MOUSE_WHEEL, UIEvent::stopPropagation);
+
+        UIEventListener rootMoveListener = ev -> {
+            if (!resizing[0]) {
+                return;
+            }
+            var mcWin = Minecraft.getInstance().getWindow();
+            if (mcWin != null && GLFW.glfwGetMouseButton(mcWin.handle(), GLFW.GLFW_MOUSE_BUTTON_LEFT) != GLFW.GLFW_PRESS) {
+                resizing[0] = false;
+                return;
+            }
+            float maxW = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, root.getSizeWidth() - window.getLayoutX() - 4.0f));
+            float maxH = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, root.getSizeHeight() - window.getLayoutY() - 4.0f));
+            float newW = Math.max(MIN_WIDTH, Math.min(maxW, resizeStartW[0] + (ev.x - resizeStartMouseX[0])));
+            float newH = Math.max(MIN_HEIGHT, Math.min(maxH, resizeStartH[0] + (ev.y - resizeStartMouseY[0])));
+            windowW[0] = newW;
+            windowH[0] = newH;
+            savedWidth = newW;
+            savedHeight = newH;
+            window.layout(layout -> layout.width(newW).height(newH));
+            int nextCols = columnsForWidth(newW);
+            if (nextCols != currentCols[0]) {
+                currentCols[0] = nextCols;
+                if (refreshRef[0] != null) {
+                    refreshRef[0].run();
+                }
+            }
+            ev.stopPropagation();
+        };
+        UIEventListener rootUpListener = ev -> {
+            if (resizing[0]) {
+                resizing[0] = false;
+                ev.stopPropagation();
+            }
+        };
+        root.addEventListener(UIEvents.MOUSE_MOVE, rootMoveListener);
+        root.addEventListener(UIEvents.MOUSE_UP, rootUpListener);
+
+        Runnable closeWindow = () -> {
+            resizing[0] = false;
+            root.removeEventListener(UIEvents.MOUSE_MOVE, rootMoveListener);
+            root.removeEventListener(UIEvents.MOUSE_UP, rootUpListener);
+            modularUI.clearFocus();
+            window.removeSelf();
+            if (activeWindow == window) {
+                activeWindow = null;
+            }
+            LdlibImeBridge.syncFocus(Minecraft.getInstance());
+        };
+
+        var titleBar = new UIElement();
+        titleBar.layout(layout -> layout
+                .widthPercent(100)
+                .height(18)
+                .flexDirection(FlexDirection.ROW)
+                .alignItems(AlignItems.CENTER)
+                .paddingHorizontal(4)
+                .gapAll(4));
+        titleBar.style(style -> style.backgroundTexture(AxiomTheme.fill(AxiomTheme.HEADER)));
+
+        Label titleLabel = AxiomTheme.label(
+                Component.literal(targetQuickSlot >= 0
+                        ? "方块选取器 · 绑定槽位 #" + (targetQuickSlot + 1)
+                        : "方块选取器 · 大背包与物品库（可拖动/右下角缩放）"),
+                AxiomTheme.TEXT,
+                8.0f);
+        titleLabel.textStyle(style -> style.textWrap(TextWrap.HIDE));
+        titleLabel.layout(layout -> layout.flex(1).height(10));
+
+        var closeBtn = new Button();
+        closeBtn.setText(Component.literal("×"));
+        closeBtn.setFocusable(false);
+        closeBtn.layout(layout -> layout.width(18).height(14));
+        closeBtn.textStyle(style -> style.textColor(0xFFFFFFFF).fontSize(8.0f));
+        closeBtn.buttonStyle(style -> style
+                .baseTexture(AxiomTheme.fill(0xFF8C2A1E))
+                .hoverTexture(AxiomTheme.fill(0xFFD64535))
+                .pressedTexture(AxiomTheme.fill(AxiomTheme.PANEL)));
+        closeBtn.setOnClick(e -> closeWindow.run());
+        titleBar.addChildren(titleLabel, closeBtn);
+        WindowDragHelper.setDragMove(titleBar, window, e -> e.button == 0, e -> {
+            savedLeft = window.getLayoutX();
+            savedTop = window.getLayoutY();
+        });
 
         var body = new UIElement();
         body.layout(layout -> layout
                 .widthPercent(100)
+                .flex(1)
                 .flexDirection(FlexDirection.COLUMN)
                 .gapAll(4));
 
@@ -156,7 +293,7 @@ public final class BlockPickerDialog {
         countLabel.layout(layout -> layout.widthPercent(100).height(10));
 
         var gridScroller = new ScrollerView();
-        gridScroller.layout(layout -> layout.widthPercent(100).height(160));
+        gridScroller.layout(layout -> layout.widthPercent(100).flex(1));
         gridScroller.scrollerStyle(style -> style
                 .mode(ScrollerMode.VERTICAL)
                 .verticalScrollDisplay(ScrollDisplay.AUTO)
@@ -179,11 +316,10 @@ public final class BlockPickerDialog {
             }
         }
         for (ClientBlockPalette.PaletteEntry qe : quickEntries) {
-            recentBar.addChildren(quickSlot(qe, targetQuickSlot, dialog, modularUI, onSelected));
+            recentBar.addChildren(quickSlot(qe, targetQuickSlot, closeWindow, onSelected));
         }
 
         List<Button> tabButtons = new ArrayList<>(tabs.size());
-        Runnable[] refreshRef = new Runnable[1];
         Runnable updateTabStyles = () -> {
             for (int i = 0; i < tabs.size(); i++) {
                 boolean active = tabs.get(i).id().equals(activeTabId[0]);
@@ -228,7 +364,7 @@ public final class BlockPickerDialog {
 
         refreshRef[0] = () -> populateGrid(
                 client, activeTabId[0], searchField.getValue(), blocksOnly[0],
-                gridScroller, countLabel, targetQuickSlot, dialog, modularUI, onSelected);
+                currentCols[0], gridScroller, countLabel, targetQuickSlot, closeWindow, onSelected);
 
         modeBtn.setOnClick(e -> {
             blocksOnly[0] = !blocksOnly[0];
@@ -244,28 +380,39 @@ public final class BlockPickerDialog {
 
         var backpackPanel = buildPlayerBackpackPanel(client, countLabel);
         body.addChildren(tabScroller, searchRow, countLabel, gridScroller, recentBar, backpackPanel);
-        dialog.addContent(body);
 
-        var closeBtn = new Button();
-        closeBtn.setText(Component.literal("关闭"));
-        closeBtn.setFocusable(false);
-        closeBtn.setOnClick(e -> {
-            modularUI.clearFocus();
-            dialog.close();
-            LdlibImeBridge.syncFocus(Minecraft.getInstance());
+        var resizeGrip = AxiomTheme.label(Component.literal("◢"), AxiomTheme.TEXT_MUTED, 8.5f);
+        resizeGrip.layout(layout -> layout
+                .positionType(TaffyPosition.ABSOLUTE)
+                .right(2)
+                .bottom(1)
+                .width(12)
+                .height(12));
+        resizeGrip.addEventListener(UIEvents.MOUSE_DOWN, ev -> {
+            if (ev.button == 0) {
+                resizing[0] = true;
+                resizeStartMouseX[0] = ev.x;
+                resizeStartMouseY[0] = ev.y;
+                resizeStartW[0] = windowW[0];
+                resizeStartH[0] = windowH[0];
+                ev.stopPropagation();
+            }
         });
-        dialog.addButton(closeBtn);
 
-        dialog.show(modularUI);
+        window.addChildren(titleBar, body, resizeGrip);
+        root.addChildren(window);
         modularUI.requestFocus(searchField);
         LdlibImeBridge.syncFocus(Minecraft.getInstance());
+    }
+
+    private static int columnsForWidth(float width) {
+        return Math.max(5, (int) ((width - 28.0f) / 46.0f));
     }
 
     private static UIElement quickSlot(
             ClientBlockPalette.PaletteEntry entry,
             int targetQuickSlot,
-            Dialog dialog,
-            ModularUI modularUI,
+            Runnable closeWindow,
             Runnable onSelected) {
         var btn = new Button();
         btn.noText();
@@ -283,9 +430,7 @@ public final class BlockPickerDialog {
                 ModCompatRegistry.formatPaletteLabel(entry.state(), entry.compatTag())));
         btn.setOnClick(e -> {
             applySelection(entry, targetQuickSlot, onSelected);
-            modularUI.clearFocus();
-            dialog.close();
-            LdlibImeBridge.syncFocus(Minecraft.getInstance());
+            closeWindow.run();
         });
         return btn;
     }
@@ -295,11 +440,11 @@ public final class BlockPickerDialog {
             String tabId,
             String rawQuery,
             boolean blocksOnly,
+            int gridColumns,
             ScrollerView grid,
             Label countLabel,
             int targetQuickSlot,
-            Dialog dialog,
-            ModularUI modularUI,
+            Runnable closeWindow,
             Runnable onSelected) {
         grid.clearAllScrollViewChildren();
         CreativeBlockCatalog.CatalogTab tab = CreativeBlockCatalog.allItemTab(client, tabId);
@@ -310,7 +455,7 @@ public final class BlockPickerDialog {
 
         UIElement currentRow = null;
         for (int i = 0; i < shown; i++) {
-            if (i % GRID_COLUMNS == 0) {
+            if (i % gridColumns == 0) {
                 currentRow = new UIElement();
                 currentRow.layout(layout -> layout
                         .widthPercent(100)
@@ -321,7 +466,7 @@ public final class BlockPickerDialog {
                 grid.addScrollViewChild(currentRow);
             }
             currentRow.addChildren(itemTile(
-                    matches.get(i), targetQuickSlot, countLabel, dialog, modularUI, onSelected));
+                    matches.get(i), targetQuickSlot, countLabel, closeWindow, onSelected));
         }
 
         String suffix = matches.size() > MAX_RESULTS
@@ -336,8 +481,7 @@ public final class BlockPickerDialog {
             CreativeBlockCatalog.CatalogItem entry,
             int targetQuickSlot,
             Label countLabel,
-            Dialog dialog,
-            ModularUI modularUI,
+            Runnable closeWindow,
             Runnable onSelected) {
         var tile = new Button();
         tile.noText();
@@ -393,9 +537,7 @@ public final class BlockPickerDialog {
                 if (entry.blockOrNull() != null) {
                     var paletteEntry = new ClientBlockPalette.PaletteEntry(entry.blockOrNull().defaultBlockState(), null);
                     applySelection(paletteEntry, targetQuickSlot, onSelected);
-                    modularUI.clearFocus();
-                    dialog.close();
-                    LdlibImeBridge.syncFocus(client);
+                    closeWindow.run();
                 }
                 event.stopPropagation();
             } else if (event.button == 1 && entry.blockOrNull() != null) {

@@ -470,4 +470,24 @@ public final class ClientBlockPalette {
             EditorClientNetwork.sendFillSelection(stateId, compatBytes);
         });
     }
+
+    /** Clears (empties to air) all blocks inside the active selection box via a 2PC transaction. */
+    public static void requestClearSelection(Minecraft client) {
+        if (ClientHistoryManager.isServerBusy()) {
+            if (client.player != null) {
+                client.player.sendOverlayMessage(Component.translatable("message.openworldeditor.edit_busy"));
+            }
+            return;
+        }
+        BlockBox box = EditorTools.BOX_SELECT.liveDisplayBox();
+        if (box == null) {
+            if (client.player != null) {
+                client.player.sendOverlayMessage(Component.translatable("message.openworldeditor.no_selection"));
+            }
+            return;
+        }
+        ClientHistoryManager.markServerRequestStarted();
+        EditorClientNetwork.sendFillSelection(
+                BlockStateCodecHelper.toBlockStateId(Blocks.AIR.defaultBlockState()), null);
+    }
 }
