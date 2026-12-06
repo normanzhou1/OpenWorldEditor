@@ -135,10 +135,6 @@ public final class BlockPickerDialog {
         window.style(style -> style
                 .backgroundTexture(AxiomTheme.fill(AxiomTheme.PANEL_DARK))
                 .zIndex(60));
-        window.addEventListener(UIEvents.MOUSE_DOWN, UIEvent::stopPropagation);
-        window.addEventListener(UIEvents.MOUSE_UP, UIEvent::stopPropagation);
-        window.addEventListener(UIEvents.MOUSE_WHEEL, UIEvent::stopPropagation);
-
         boolean[] resizing = {false};
         float[] resizeStartMouseX = {0};
         float[] resizeStartMouseY = {0};
@@ -146,8 +142,22 @@ public final class BlockPickerDialog {
         float[] resizeStartH = {windowH[0]};
         Runnable[] refreshRef = new Runnable[1];
 
+        window.addEventListener(UIEvents.MOUSE_DOWN, UIEvent::stopPropagation);
+        window.addEventListener(UIEvents.MOUSE_UP, ev -> {
+            if (resizing[0]) {
+                resizing[0] = false;
+            }
+            ev.stopPropagation();
+        });
+        window.addEventListener(UIEvents.MOUSE_WHEEL, UIEvent::stopPropagation);
+
         UIEventListener rootMoveListener = ev -> {
             if (!resizing[0]) {
+                return;
+            }
+            var mcWin = Minecraft.getInstance().getWindow();
+            if (mcWin != null && GLFW.glfwGetMouseButton(mcWin.handle(), GLFW.GLFW_MOUSE_BUTTON_LEFT) != GLFW.GLFW_PRESS) {
+                resizing[0] = false;
                 return;
             }
             float maxW = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, root.getSizeWidth() - window.getLayoutX() - 4.0f));
