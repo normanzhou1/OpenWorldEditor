@@ -74,4 +74,31 @@ class UiRootAndWindowTest {
         assertTrue(root.dispatchKeyPressed(new UiKeyEvent(UiKeyCodes.KEY_ESCAPE, 0, 0)));
         assertFalse(root.isModalOpen());
     }
+
+    @Test
+    void floatingWindowTitleBarDragTracksPointerFromNonZeroOrigin() {
+        var platform = new UiTestHarness.StubPlatform();
+        var canvas = new UiTestHarness.StubCanvas();
+        UiRoot root = new UiRoot(platform);
+        root.setWorkspaceRoot(UiBox.column());
+        root.resize(960.0f, 540.0f);
+
+        UiFloatingWindow win = new UiFloatingWindow("Blocks", 200.0f, 150.0f, 220.0f, 180.0f);
+        root.addFloatingWindow(win);
+        root.ensureLayout(canvas);
+
+        platform.leftMouseDown = true;
+        assertTrue(root.dispatchMouseDown(new UiMouseEvent(230.0f, 158.0f, UiKeyCodes.MOUSE_LEFT, 0, false)));
+        assertTrue(root.dispatchMouseDrag(new UiMouseEvent(270.0f, 183.0f, UiKeyCodes.MOUSE_LEFT, 0, false), 40.0, 25.0));
+        root.ensureLayout(canvas);
+
+        assertEquals(240.0f, win.absX(), 0.01f);
+        assertEquals(175.0f, win.absY(), 0.01f);
+
+        platform.leftMouseDown = false;
+        assertTrue(root.dispatchMouseUp(new UiMouseEvent(270.0f, 183.0f, UiKeyCodes.MOUSE_LEFT, 0, false)));
+        root.ensureLayout(canvas);
+        assertEquals(240.0f, win.absX(), 0.01f);
+        assertEquals(175.0f, win.absY(), 0.01f);
+    }
 }

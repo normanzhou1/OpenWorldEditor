@@ -75,8 +75,8 @@ public class UiFloatingWindow extends UiBox {
             public boolean onMouseDown(UiMouseEvent event) {
                 if (event.button() == UiKeyCodes.MOUSE_LEFT) {
                     draggingMove = true;
-                    dragOffsetX = event.x() - absX();
-                    dragOffsetY = event.y() - absY();
+                    dragOffsetX = event.x() - UiFloatingWindow.this.absX();
+                    dragOffsetY = event.y() - UiFloatingWindow.this.absY();
                     return true;
                 }
                 return false;
