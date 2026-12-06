@@ -197,7 +197,7 @@ public final class EditorCameraController {
         // isDown() state would freeze at its last value. Read the physical keys directly then. A
         // focused text input means the keys belong to the field, not to the camera.
         boolean screenOpen = client.gui.screen() != null;
-        boolean typing = com.norman.client.ldlib.EditorSession.isTextInputFocused()
+        boolean typing = com.norman.client.ui.mc26.EditorSession.isTextInputFocused()
                 || (EmbeddedMachineGuiHost.isHostingActive() && !EmbeddedMachineGuiHost.allowsCameraFlight(client));
         boolean placementEraseModifier = !typing
                 && EditorTools.active() == EditorTools.PLACEMENT

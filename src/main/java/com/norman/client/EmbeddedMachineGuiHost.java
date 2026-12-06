@@ -1,6 +1,6 @@
 package com.norman.client;
 
-import com.norman.client.ldlib.EditorSession;
+import com.norman.client.ui.mc26.EditorSession;
 import com.norman.client.mixin.AbstractContainerScreenAccessor;
 import com.norman.client.mixin.ScreenInvoker;
 import com.norman.client.tool.ClientTelemetryManager;
