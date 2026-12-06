@@ -32,4 +32,11 @@ public abstract class ScreenMixin {
             ci.cancel();
         }
     }
+
+    @Inject(method = "onClose", at = @At("HEAD"), cancellable = true)
+    private void openworldeditor$skipDuplicateOnClose(CallbackInfo ci) {
+        if (EmbeddedMachineGuiHost.shouldSuppressDuplicateOnClose((Screen) (Object) this)) {
+            ci.cancel();
+        }
+    }
 }

@@ -46,6 +46,7 @@ public final class EmbeddedMachineGuiHost {
     private static BlockPos pendingSwitchPos;
     private static boolean hostingActive;
     private static BlockPos activeMachinePos;
+    private static Screen justClosedHostedScreen;
 
     private static Integer savedLeft;
     private static Integer savedTop;
@@ -108,6 +109,19 @@ public final class EmbeddedMachineGuiHost {
 
     public static double translateMouseY(@Nullable Screen screen, double my) {
         return isHostedContainerScreen(screen) ? my - windowOffsetY : my;
+    }
+
+    /**
+     * Suppresses the trailing {@code super.onClose()} inside {@link AbstractContainerScreen#onClose()}
+     * after {@code player.closeContainer()} already restored {@link #preservedEditorScreen}.
+     */
+    public static boolean shouldSuppressDuplicateOnClose(@Nullable Screen screen) {
+        if (screen != null && screen == justClosedHostedScreen) {
+            justClosedHostedScreen = null;
+            Minecraft mc = Minecraft.getInstance();
+            return mc.gui.screen() != screen;
+        }
+        return false;
     }
 
     /**
@@ -174,6 +188,7 @@ public final class EmbeddedMachineGuiHost {
         Screen editorScreen = preservedEditorScreen;
         preservedEditorScreen = null;
         activeMachinePos = null;
+        justClosedHostedScreen = null;
         if (client != null && client.player != null && client.player.containerMenu != client.player.inventoryMenu) {
             client.player.closeContainer();
         }
@@ -225,6 +240,7 @@ public final class EmbeddedMachineGuiHost {
             KeyMapping.releaseAll();
             pendingOpen = false;
             hostingActive = true;
+            justClosedHostedScreen = null;
             next.init(minecraft.getWindow().getGuiScaledWidth(), minecraft.getWindow().getGuiScaledHeight());
             minecraft.updateTitle();
             return true;
@@ -242,6 +258,7 @@ public final class EmbeddedMachineGuiHost {
             }
             clearScreenLayers.run();
             Screen restore = preservedEditorScreen;
+            justClosedHostedScreen = current;
             hostingActive = false;
             draggingWindow = false;
             windowOffsetX = 0;
@@ -447,7 +464,12 @@ public final class EmbeddedMachineGuiHost {
         if (FloatingWindowBounds.isInTitleBar(mx, my, winLeft, winTop, imgW)) {
             if (btn == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
                 if (FloatingWindowBounds.isInCloseButton(mx, my, winLeft, winTop, imgW)) {
-                    acs.onClose();
+                    Minecraft mc = Minecraft.getInstance();
+                    if (mc.player != null) {
+                        mc.player.closeContainer();
+                    } else {
+                        acs.onClose();
+                    }
                 } else if (FloatingWindowBounds.isInResetButton(mx, my, winLeft, winTop, imgW)) {
                     savedLeft = null;
                     savedTop = null;
@@ -602,6 +624,7 @@ public final class EmbeddedMachineGuiHost {
         pendingSwitchPos = null;
         preservedEditorScreen = null;
         activeMachinePos = null;
+        justClosedHostedScreen = null;
         draggingWindow = false;
         windowOffsetX = 0;
         windowOffsetY = 0;
